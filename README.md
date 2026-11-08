@@ -168,10 +168,11 @@ done, so later runs start in seconds.
 | `python docs/scripts/tool-build.py --setup` | prepare the environment and stop |
 | `python docs/scripts/tool-build.py --variant nvidia` | the same on `.venv-nvidia`: torch cu128, engine on the NVIDIA GPU |
 
-`--variant` picks the engine build and its own venv: `cpu` (the default, `.venv`)
-or `nvidia` (`.venv-nvidia`, `requirements-nvidia.txt`, about 3 GB more). It goes
-with any of the commands above; [docs/gpu.md](docs/gpu.md) has what each build
-needs and how fast it runs.
+`--variant` picks the engine build and its own venv: `cpu` (the default, `.venv`),
+`nvidia` (`.venv-nvidia`, `requirements-nvidia.txt`, about 3 GB more) or `amd`
+(`.venv-amd`, DirectML; for trying out, no installer). It goes with any of the
+commands above; [docs/gpu.md](docs/gpu.md) has what each build needs and how fast
+it runs.
 
 Running `app.py` directly works too:
 
@@ -796,6 +797,7 @@ web/                      index.html, app.css, app.js, text.js (pure text helper
 requirements.txt          server + CLI core (what Docker installs)
 requirements-desktop.txt  core + window + tray (what tool-build.py installs)
 requirements-nvidia.txt   desktop + torch cu128 (tool-build.py --variant nvidia)
+requirements-amd.txt      desktop + onnxruntime-directml (tool-build.py --variant amd)
 Dockerfile, compose.yaml  Linux server image, token from .env
 .github/workflows/        ci.yml (tests, both OSes), release.yml (installer + Linux binary)
 docs/verify-whisper.md    deferred verify mode: what it used, results, where the code is

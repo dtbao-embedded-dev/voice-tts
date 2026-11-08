@@ -1,0 +1,9 @@
+# The AMD GPU build: the desktop app with the ONNX engine on DirectML, which runs
+# on any DirectX 12 GPU on Windows - AMD, Intel or NVIDIA.
+-r requirements-desktop.txt
+
+# onnxruntime-directml installs the same `onnxruntime` module as the CPU package
+# that vieneu asks for, so the two overwrite each other's files. tool-build.py
+# --variant amd installs this list, removes both, then puts this one back alone
+# (--no-deps). DirectML builds stop at 1.24, behind the CPU package.
+onnxruntime-directml==1.24.4

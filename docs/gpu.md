@@ -6,11 +6,13 @@ Voice TTS ships in three Windows builds that differ only in where the engine run
 | --- | --- | --- |
 | cpu | vieneu's torch-free ONNX engine on the CPU | `onnxruntime` (the default; Docker and the Linux server too) |
 | gpu-nvidia | vieneu's PyTorch engine on CUDA | `torch 2.8.0+cu128` (`requirements-nvidia.txt`) |
+| amd (no installer) | the ONNX engine, its backbone on DirectML | `onnxruntime-directml 1.24.4` (`requirements-amd.txt`) |
 
-vieneu chooses the engine itself: once `torch` is importable and sees a CUDA device,
-`Vieneu()` loads the PyTorch engine in bf16; otherwise it loads the ONNX one. The
-dev venv per build comes from `tool-build.py --variant <name>` (`.venv`,
-`.venv-nvidia`).
+The app picks the engine (`VOICE_TTS_DEVICE=auto`): CUDA when `torch` is importable
+and sees a GPU, then DirectML when onnxruntime has it, then the CPU. The dev venv
+per build comes from `tool-build.py --variant <name>` (`.venv`, `.venv-nvidia`,
+`.venv-amd`). The amd build exists for trying DirectML out; it gained too little
+here to ship (below).
 
 ## NVIDIA (CUDA)
 
@@ -80,6 +82,36 @@ What that means:
 Not done, worth trying: stream on the GPU as a sequence of whole chunks (one
 120-character chunk via `infer` ran at RTF 0.12 in the loaded round), with the
 first chunk through the scheduler for its quick start.
+
+## DirectML (the amd build, not shipped)
+
+`onnxruntime-directml` runs the ONNX engine on any DirectX 12 GPU - AMD, Intel or
+NVIDIA. It installs the same `onnxruntime` module as the CPU package vieneu depends
+on, so `tool-build.py --variant amd` installs everything, removes both packages and
+puts DirectML back alone. Its builds stop at 1.24.4, behind the CPU package.
+
+vieneu opens its sessions on the CPU provider, so the app swaps onnxruntime's
+session constructor while the engine loads (`onnx_sessions_on` in `app.py`) and
+moves only the backbone - `vieneu_prefill.onnx`, `vieneu_decode_step.onnx` - onto
+DirectML. Measured on the RTX 5060 Ti (no AMD card was at hand, so these are not
+AMD numbers), same paragraph, one stream, against the CPU engine in the same round:
+
+| Sessions on DirectML | RTF |
+| --- | --- |
+| none (the CPU build) | 0.29-0.34 |
+| all of them | **1.64** - slower than real time |
+| `vieneu_acoustic_cached` alone | 1.63 |
+| `vieneu_prefill` alone | 0.32 |
+| `vieneu_decode_step` alone | 0.30 |
+| `moss_audio_tokenizer_decode_step` alone | 0.35 |
+| prefill + decode_step (what the app does) | 0.28 |
+
+The acoustic decoder takes many tiny steps per frame, and each one pays
+DirectML's dispatch: the GPU sat at 3 % while the reading ran five times slower.
+With the backbone alone on DirectML, through the app: one stream RTF 0.30-0.32
+(CPU 0.38), two at once 0.47 each (CPU 0.61), a whole 81 s reading 21.7 s (CPU
+24.8 s). That is a few percent, not a reason to ship a third installer; a weaker
+CPU beside a strong GPU may gain more, which is the case no one has measured.
 
 ### Cloned voices across engines
 

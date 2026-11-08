@@ -37,11 +37,16 @@ ROOT = Path(__file__).resolve().parents[2]
 # later files pull the earlier ones in with -r, and all of them feed the stamp.
 #   cpu    - the torch-free ONNX engine on the CPU (the default, and Docker's)
 #   nvidia - vieneu's PyTorch engine on CUDA (torch cu128, ~3 GB more)
+#   amd    - the ONNX engine on DirectML (onnxruntime-directml in place of onnxruntime)
 VARIANTS = {
     "cpu": (".venv", ("requirements.txt", "requirements-desktop.txt")),
     "nvidia": (".venv-nvidia", ("requirements.txt", "requirements-desktop.txt",
                                 "requirements-nvidia.txt")),
+    "amd": (".venv-amd", ("requirements.txt", "requirements-desktop.txt",
+                          "requirements-amd.txt")),
 }
+# The amd build's runtime, pinned in requirements-amd.txt.
+DIRECTML = "onnxruntime-directml"
 VARIANT = "cpu"
 
 
@@ -130,8 +135,34 @@ def ensure_deps(server_only: bool = False) -> None:
     t0 = step("deps")
     run([str(PY), "-m", "pip", "install", "--upgrade", "--quiet", "pip"])
     run([str(PY), "-m", "pip", "install", "--quiet", "-r", str(files[-1])])
+    if VARIANT == "amd":
+        swap_in_directml()
     STAMP.write_text(digest)
     done(t0)
+
+
+def directml_pin() -> str:
+    """``onnxruntime-directml==<version>`` as requirements-amd.txt pins it."""
+    found = re.search(rf"^{DIRECTML}==\S+", (ROOT / "requirements-amd.txt").read_text(),
+                      re.MULTILINE)
+    if not found:
+        sys.exit(f"ERROR: requirements-amd.txt pins no {DIRECTML}==<version>")
+    return found.group(0)
+
+
+def swap_in_directml() -> None:
+    """Leave onnxruntime-directml alone in the venv.
+
+    vieneu depends on the CPU ``onnxruntime``, so pip installs it beside the
+    DirectML build, and both write the same ``onnxruntime`` package: whichever
+    went in last wins file by file. Removing both and putting DirectML back
+    without its dependencies leaves one consistent copy, with DirectML in it.
+    """
+    run([str(PY), "-m", "pip", "uninstall", "--yes", "--quiet", "onnxruntime", DIRECTML])
+    run([str(PY), "-m", "pip", "install", "--quiet", "--no-deps", directml_pin()])
+    run([str(PY), "-c", "import onnxruntime as o, sys; "
+         "sys.exit('DirectML missing' if 'DmlExecutionProvider' not in "
+         "o.get_available_providers() else 0)"])
 
 
 def model_parts() -> tuple[str, tuple[str, ...]]:
@@ -430,7 +461,8 @@ def main() -> int:
     ap.add_argument("--server-only", action="store_true",
                     help="with --setup/--package: server + CLI only, no window or tray")
     ap.add_argument("--variant", choices=list(VARIANTS), default="cpu",
-                    help="engine build: cpu (default) or nvidia (CUDA); each has its own venv")
+                    help="engine build: cpu (default), nvidia (CUDA) or amd (DirectML); "
+                         "each has its own venv")
     args = ap.parse_args()
     if args.server_only and args.variant != "cpu":
         ap.error("--server-only is the CPU server; it takes no --variant")

@@ -1337,6 +1337,8 @@ def check_engine_device(base: str) -> None:
     class SessionOptions:
         enable_mem_pattern = True
         execution_mode = "parallel"
+        intra_op_num_threads = inter_op_num_threads = 0
+        graph_optimization_level = "all"
 
     opened, made = [], []
     ort = types.ModuleType("onnxruntime")
@@ -1351,8 +1353,10 @@ def check_engine_device(base: str) -> None:
             return StreamedEngine()
         import onnxruntime
 
-        onnxruntime.InferenceSession("vieneu_decode_step.onnx", onnxruntime.SessionOptions(),
-                                     providers=["CPUExecutionProvider"])
+        shared = onnxruntime.SessionOptions()  # vieneu opens every session with one
+        for graph in ("vieneu_decode_step.onnx", "vieneu_acoustic_cached.onnx"):
+            onnxruntime.InferenceSession(f"onnx_update/{graph}", shared,
+                                         providers=["CPUExecutionProvider"])
         return StubEngine()
 
     fake = types.ModuleType("vieneu")
@@ -1421,14 +1425,17 @@ def check_engine_device(base: str) -> None:
         assert made[0]["max_streams"] == 3 and app._turns.slots == 3, (made, app._turns.slots)
         app._STREAMS_SET = None
 
-        # DirectML: the ONNX engine, its sessions moved onto DirectML for the load.
+        # DirectML: the ONNX engine, its backbone moved onto DirectML for the load.
+        # The acoustic decoder stays on the CPU: on DirectML it made a reading 5x
+        # slower than the CPU alone.
         available(cuda=False, dml=True)
         load("auto")
         assert made == [{"device": "cpu", "precision": app.MODEL_PRECISION,
                          "threads": app.ENGINE_THREADS}], made
-        [(providers, so)] = opened
-        assert providers == ["DmlExecutionProvider", "CPUExecutionProvider"], providers
+        [(backbone, so), (acoustic, so_ac)] = opened
+        assert backbone == ["DmlExecutionProvider", "CPUExecutionProvider"], backbone
         assert so.enable_mem_pattern is False and so.execution_mode == "sequential", vars(so)
+        assert acoustic == ["CPUExecutionProvider"] and so_ac.enable_mem_pattern is True, acoustic
         assert ort.InferenceSession is plain, "the session constructor must be put back"
         assert app._turns.slots == app.STREAMS_BY_DEVICE["dml"]
         assert app.status()["device"] == "dml", app.status()
@@ -1436,8 +1443,8 @@ def check_engine_device(base: str) -> None:
         # CPU: the sessions stay on the CPU provider.
         available(cuda=True, dml=True)
         load("cpu")
-        [(providers, so)] = opened
-        assert providers == ["CPUExecutionProvider"] and so.enable_mem_pattern is True, providers
+        assert [p for p, _ in opened] == [["CPUExecutionProvider"]] * 2, opened
+        assert all(so.enable_mem_pattern is True for _, so in opened)
         assert app.status()["device"] == "cpu"
 
         # A device that is not there: the load fails and /api/status says why.
@@ -1515,6 +1522,8 @@ def check_build_variants() -> None:
     assert "download.pytorch.org/whl/cu128" in nvidia and "torch==2.8.0" in nvidia, \
         "the nvidia build must take torch's CUDA wheels, or it silently runs on the CPU"
     assert tool_build.model_parts()[0] == "update", tool_build.model_parts()
+    # The amd venv swaps onnxruntime for the DirectML build that file pins.
+    assert tool_build.directml_pin().startswith("onnxruntime-directml=="), tool_build.directml_pin()
     tool_build.use_variant("cpu")
     assert tool_build.model_parts()[0] == tool_build.ONNX_SUBFOLDER
     print(f"build variants: {', '.join(tool_build.VARIANTS)} each on its own venv, "

@@ -218,16 +218,24 @@ def pick_device(requested: str) -> str:
     return "cpu"
 
 
+# The engine's graphs that run on DirectML: the backbone. On an RTX 5060 Ti the
+# acoustic decoder there made a reading 5x slower than the CPU alone (RTF 1.64
+# against 0.30) - many tiny steps a frame, each paying DirectML's dispatch - while
+# the backbone alone on DirectML ran at 0.28. The codec gained nothing either way.
+DML_GRAPHS = ("vieneu_prefill.onnx", "vieneu_decode_step.onnx")
+
+
 @contextmanager
 def onnx_sessions_on(device: str):
-    """Open every ONNX session the engine loads inside this block on ``device``.
+    """Open the backbone's ONNX sessions on ``device`` while the engine loads.
 
     vieneu's ONNX engine opens its sessions on the CPU provider and takes no
     provider of its own, so for "dml" the session constructor is swapped for the
-    length of the load: a session asked for on the CPU alone gets DirectML first,
-    with the CPU behind it for any node DirectML cannot run. Sessions opened later
-    - the encoders a voice clone runs - stay on the CPU. Only the engine opens
-    sessions during the load, and it holds ``_engine_lock`` while it does.
+    length of the load: a ``DML_GRAPHS`` session asked for on the CPU gets
+    DirectML first, with the CPU behind it for any node DirectML cannot run.
+    The rest, and sessions opened later - the encoders a voice clone runs - stay
+    on the CPU. Only the engine opens sessions during the load, and it holds
+    ``_engine_lock`` while it does.
     """
     if device != "dml":
         yield
@@ -237,8 +245,13 @@ def onnx_sessions_on(device: str):
     plain = ort.InferenceSession
 
     def on_dml(path, sess_options=None, providers=None, **kwargs):
-        if providers == ["CPUExecutionProvider"]:
-            sess_options = sess_options or ort.SessionOptions()
+        if providers == ["CPUExecutionProvider"] and Path(str(path)).name in DML_GRAPHS:
+            # vieneu passes one options object to every session: change a copy.
+            shared, sess_options = sess_options, ort.SessionOptions()
+            if shared is not None:
+                sess_options.intra_op_num_threads = shared.intra_op_num_threads
+                sess_options.inter_op_num_threads = shared.inter_op_num_threads
+                sess_options.graph_optimization_level = shared.graph_optimization_level
             # DirectML supports neither memory patterns nor parallel execution,
             # nor two Run calls at once on one session - the engine's own lock
             # already keeps its calls one at a time.

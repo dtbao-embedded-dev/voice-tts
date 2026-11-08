@@ -17,6 +17,11 @@ the release before it builds.
   audio in 0.06 s instead of 0.23 s; one stream alone runs about as fast as on that
   CPU (RTF 0.30 against 0.38). Cloned voices move between the CPU and GPU engines
   as they are. Details in `docs/gpu.md`.
+- `tool-build.py --variant amd` sets up `.venv-amd` with onnxruntime-directml,
+  where the ONNX engine's backbone runs on DirectML (any DirectX 12 GPU). On an
+  RTX 5060 Ti that is a few percent faster than the CPU; the whole engine on
+  DirectML was five times slower, so its acoustic decoder stays on the CPU. Not
+  shipped as an installer; untested on an AMD card.
 - `VOICE_TTS_DEVICE=auto|cpu|cuda|dml` picks where the engine runs; `auto` takes
   CUDA, then DirectML, then the CPU, and a named device that is missing fails the
   load with the reason in `/api/status`. `/api/status` gains `"device"`, and
