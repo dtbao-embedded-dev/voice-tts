@@ -79,6 +79,10 @@ HF_HUB = Path(os.environ.get("HF_HOME", Path.home() / ".cache/huggingface")) / "
 # only this one is fetched-for and shipped. test_cli.py keeps the two in step.
 ONNX_SUBFOLDER = "onnx_update"
 ONNX_OTHER = "onnx_int8"
+# What the bundled (ONNX) build leaves out of the backbone snapshot: the other
+# precision's graphs, and `update/` - the PyTorch weights the nvidia variant
+# downloads into the same cache, 237 MB the CPU engine never reads.
+STAGE_SKIP = (ONNX_OTHER, "update")
 NSI = ROOT / "docs" / "scripts" / "voice-tts.nsi"
 
 # PyInstaller cannot see these through vieneu's lazy imports.
@@ -214,9 +218,10 @@ def stage_model() -> Path:
         out = MODEL_STAGE / "hub" / repo
         (out / "refs").mkdir(parents=True)
         (out / "refs" / "main").write_text(revision)
-        # The other precision's graphs, left from an earlier build, stay behind.
+        # The other precision's graphs, left from an earlier build, stay behind,
+        # and so do the CUDA engine's weights a GPU variant put in the same cache.
         shutil.copytree(src / "snapshots" / revision, out / "snapshots" / revision,
-                        ignore=shutil.ignore_patterns(ONNX_OTHER))
+                        ignore=shutil.ignore_patterns(*STAGE_SKIP))
     return MODEL_STAGE
 
 

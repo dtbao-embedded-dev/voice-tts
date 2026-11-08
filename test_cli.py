@@ -1522,6 +1522,10 @@ def check_build_variants() -> None:
     assert "download.pytorch.org/whl/cu128" in nvidia and "torch==2.8.0" in nvidia, \
         "the nvidia build must take torch's CUDA wheels, or it silently runs on the CPU"
     assert tool_build.model_parts()[0] == "update", tool_build.model_parts()
+    # The bundled build ships the ONNX graphs only, even when the cache also
+    # holds the CUDA engine's weights (the subfolder model_parts names for it).
+    assert tool_build.model_parts()[0] in tool_build.STAGE_SKIP, tool_build.STAGE_SKIP
+    assert tool_build.ONNX_SUBFOLDER not in tool_build.STAGE_SKIP
     # The amd venv swaps onnxruntime for the DirectML build that file pins.
     assert tool_build.directml_pin().startswith("onnxruntime-directml=="), tool_build.directml_pin()
     tool_build.use_variant("cpu")
