@@ -8,6 +8,16 @@ the release before it builds.
 
 ## [Unreleased]
 
+### Added
+
+- `tool-build.py --variant nvidia` sets up `.venv-nvidia` with torch 2.8.0+cu128
+  (`requirements-nvidia.txt`), where the engine runs on an NVIDIA GPU, RTX 50xx
+  included. Measured on an RTX 5060 Ti against an i5-14600K: a whole 82 s reading
+  in 2.3 s instead of 67 s, eight streams at once each at 1.5x real time, first
+  audio in 0.16 s; one stream alone is slower than that CPU (RTF 0.61 against
+  0.42). Cloned voices move between the CPU and GPU engines as they are. Details
+  in `docs/gpu.md`.
+
 ## [0.11.0] - 2026-10-19
 
 ### Added

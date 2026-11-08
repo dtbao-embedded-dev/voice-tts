@@ -1,0 +1,17 @@
+# The NVIDIA GPU build: the desktop app plus vieneu's PyTorch engine on CUDA.
+# vieneu picks that engine by itself once torch sees a CUDA device; without one
+# it stays on the ONNX engine, as the CPU build does.
+-r requirements-desktop.txt
+
+# cu128 is the first CUDA build with Blackwell (RTX 50xx, sm_120) kernels, and
+# still runs Turing and later. The default PyPI torch for Windows is CPU-only,
+# which would leave the app on the CPU without a word.
+--extra-index-url https://download.pytorch.org/whl/cu128
+
+# vieneu[cuda] pins these two.
+torch==2.8.0
+torchaudio==2.8.0
+safetensors
+# The engine reaches into transformers' Qwen3 internals (vieneu fused.py) and
+# loads the MOSS codec as remote code; this is the version measured with it.
+transformers==5.22.2

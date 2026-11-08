@@ -33,11 +33,34 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-VENV = ROOT / ".venv"
-PY = VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-REQS = ROOT / "requirements-desktop.txt"  # pulls in requirements.txt with -r
-REQ_FILES = (ROOT / "requirements.txt", REQS)
-STAMP = VENV / ".requirements-sha256"
+# Each build variant runs on its own venv, from its own requirements file; the
+# later files pull the earlier ones in with -r, and all of them feed the stamp.
+#   cpu    - the torch-free ONNX engine on the CPU (the default, and Docker's)
+#   nvidia - vieneu's PyTorch engine on CUDA (torch cu128, ~3 GB more)
+VARIANTS = {
+    "cpu": (".venv", ("requirements.txt", "requirements-desktop.txt")),
+    "nvidia": (".venv-nvidia", ("requirements.txt", "requirements-desktop.txt",
+                                "requirements-nvidia.txt")),
+}
+VARIANT = "cpu"
+
+
+def use_variant(name: str) -> None:
+    """Point the venv and requirements globals at ``name``'s; every step reads them."""
+    global VARIANT, VENV, PY, REQ_FILES, REQS, STAMP, MODEL_STAGE, EXE_ICON
+    venv, reqs = VARIANTS[name]
+    VARIANT = name
+    VENV = ROOT / venv
+    PY = VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    REQ_FILES = tuple(ROOT / r for r in reqs)
+    REQS = REQ_FILES[-1]
+    STAMP = VENV / ".requirements-sha256"
+    # Staged outside build/ and dist/: PyInstaller's --clean wipes both.
+    MODEL_STAGE = VENV / "model-bundle"
+    EXE_ICON = VENV / "build-icon" / "voice-tts.ico"
+
+
+use_variant(VARIANT)
 # The engine resolves its weights from two Hub repos - the backbone and the audio
 # codec - and needs both. Read off vieneu's _V3_REPO / _CODEC_REPO; verify_stage()
 # is what catches this list going stale after an upgrade.
@@ -51,9 +74,6 @@ HF_HUB = Path(os.environ.get("HF_HOME", Path.home() / ".cache/huggingface")) / "
 # only this one is fetched-for and shipped. test_cli.py keeps the two in step.
 ONNX_SUBFOLDER = "onnx_update"
 ONNX_OTHER = "onnx_int8"
-# Staged outside build/ and dist/: PyInstaller's --clean wipes both.
-MODEL_STAGE = VENV / "model-bundle"
-EXE_ICON = VENV / "build-icon" / "voice-tts.ico"
 NSI = ROOT / "docs" / "scripts" / "voice-tts.nsi"
 
 # PyInstaller cannot see these through vieneu's lazy imports.
@@ -114,11 +134,23 @@ def ensure_deps(server_only: bool = False) -> None:
     done(t0)
 
 
+def model_parts() -> tuple[str, tuple[str, ...]]:
+    """The backbone subfolder and the Hub repos this variant's engine loads.
+
+    The CUDA engine reads the PyTorch weights (``update``) and the PyTorch codec;
+    the ONNX engines - CPU and DirectML - read the ONNX graphs and the ONNX codec.
+    """
+    if VARIANT == "nvidia":
+        return "update", (MODEL_REPOS[0], "models--OpenMOSS-Team--MOSS-Audio-Tokenizer-Nano")
+    return ONNX_SUBFOLDER, MODEL_REPOS
+
+
 def ensure_model() -> None:
     """Pull the weights now, so the first launch is not a silent 30 s wait."""
-    backbone = HF_HUB / MODEL_REPOS[0] / "snapshots"
-    graphs = backbone.is_dir() and any((s / ONNX_SUBFOLDER).is_dir() for s in backbone.iterdir())
-    if graphs and all((HF_HUB / repo).is_dir() for repo in MODEL_REPOS):
+    subfolder, repos = model_parts()
+    backbone = HF_HUB / repos[0] / "snapshots"
+    graphs = backbone.is_dir() and any((s / subfolder).is_dir() for s in backbone.iterdir())
+    if graphs and all((HF_HUB / repo).is_dir() for repo in repos):
         print("  model ... cached", flush=True)
         return
     t0 = step("model (first download, this takes a while)")
@@ -127,7 +159,7 @@ def ensure_model() -> None:
 
 
 def setup(server_only: bool = False) -> None:
-    print("Voice TTS build" + (" (server only)" if server_only else ""), flush=True)
+    print(f"Voice TTS build ({VARIANT}" + (", server only)" if server_only else ")"), flush=True)
     ensure_venv()
     ensure_deps(server_only)
     ensure_model()
@@ -397,7 +429,12 @@ def main() -> int:
                       help="print that version's CHANGELOG.md section and stop")
     ap.add_argument("--server-only", action="store_true",
                     help="with --setup/--package: server + CLI only, no window or tray")
+    ap.add_argument("--variant", choices=list(VARIANTS), default="cpu",
+                    help="engine build: cpu (default) or nvidia (CUDA); each has its own venv")
     args = ap.parse_args()
+    if args.server_only and args.variant != "cpu":
+        ap.error("--server-only is the CPU server; it takes no --variant")
+    use_variant(args.variant)
 
     if args.release_notes:
         return release_notes(args.release_notes)

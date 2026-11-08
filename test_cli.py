@@ -1235,6 +1235,45 @@ def check_model_precision() -> None:
     print(f"model: {app.MODEL_PRECISION} ONNX graphs ({want}) in the app and the build")
 
 
+def load_tool_build():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("tool_build", ROOT / "docs/scripts/tool-build.py")
+    tool_build = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool_build)
+    return tool_build
+
+
+def check_build_variants() -> None:
+    """Each build variant has its own venv and a requirements chain that exists.
+
+    The cpu variant must stay exactly the venv and files the build always used,
+    so a plain `tool-build.py` run is unchanged.
+    """
+    tool_build = load_tool_build()
+    assert tool_build.VARIANT == "cpu", tool_build.VARIANT
+    assert tool_build.VENV == ROOT / ".venv", tool_build.VENV
+    assert tool_build.REQS == ROOT / "requirements-desktop.txt", tool_build.REQS
+    for name in tool_build.VARIANTS:
+        tool_build.use_variant(name)
+        assert all(f.is_file() for f in tool_build.REQ_FILES), (name, tool_build.REQ_FILES)
+        # Every later file pulls in the one before it, so installing the last is enough.
+        for earlier, later in zip(tool_build.REQ_FILES, tool_build.REQ_FILES[1:]):
+            assert f"-r {earlier.name}" in later.read_text(encoding="utf-8"), (later, earlier)
+        assert tool_build.MODEL_STAGE.parent == tool_build.VENV, name
+    venvs = {tool_build.VARIANTS[n][0] for n in tool_build.VARIANTS}
+    assert len(venvs) == len(tool_build.VARIANTS), f"two variants share a venv: {venvs}"
+    tool_build.use_variant("nvidia")
+    nvidia = (ROOT / "requirements-nvidia.txt").read_text(encoding="utf-8")
+    assert "download.pytorch.org/whl/cu128" in nvidia and "torch==2.8.0" in nvidia, \
+        "the nvidia build must take torch's CUDA wheels, or it silently runs on the CPU"
+    assert tool_build.model_parts()[0] == "update", tool_build.model_parts()
+    tool_build.use_variant("cpu")
+    assert tool_build.model_parts()[0] == tool_build.ONNX_SUBFOLDER
+    print(f"build variants: {', '.join(tool_build.VARIANTS)} each on its own venv, "
+          "cpu unchanged, nvidia on torch cu128")
+
+
 def check_release_notes() -> None:
     """The release publishes the CHANGELOG section of ``cli.__version__``."""
     def notes(version: str) -> subprocess.CompletedProcess:
@@ -1276,6 +1315,7 @@ def run_checks() -> int:
     check_terms()
     check_engine_threads()
     check_model_precision()
+    check_build_variants()
     check_release_notes()
     check_tray()
     check_gui_port()
