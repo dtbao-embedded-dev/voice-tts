@@ -366,6 +366,18 @@ time and streams stutter, so set `VOICE_TTS_MAX_STREAMS=1` there.
 `VOICE_TTS_MAX_STREAMS=<n>` in the environment (the systemd `.env`, or
 `compose.yaml`) lets `n` run at once.
 
+`VOICE_TTS_DEVICE` picks where the engine runs: `auto` (the default) takes an
+NVIDIA GPU when torch sees one (the nvidia build), else DirectML when onnxruntime
+has it, else the CPU; `cpu`, `cuda` or `dml` insists, and one that is not there
+fails the load - `/api/status` says why - instead of running somewhere slower.
+`/api/status` and `voice-tts status` name the device (`ready (cuda)`). On CUDA all
+streams share one batched graph, so the default is 8 readings at once, each still
+at about 3x real time on an RTX 5060 Ti (`docs/gpu.md`); `VOICE_TTS_MAX_STREAMS`
+sizes that graph too. A reading taken in one call there - a `wav`/`mp3`/`ogg` file,
+or three words or fewer - runs alone, waiting for the streams before it: it may
+capture a CUDA graph, which nothing else may touch the GPU during. It is quick (an
+82 s file in about 1 s), so the streams behind it barely notice.
+
 `VOICE_TTS_THREADS=<n>` sets the CPU threads one reading runs on; unset (or `0`) the
 engine takes about one per physical core, at most 8. More threads than performance
 cores only slow it: on an i5-14600K (6 P + 8 E cores) RTF was 0.341 with 2, 0.285
@@ -377,6 +389,8 @@ memory back (i5-14600K, fp32: 1.2 GB working set loaded, 0.14 GB dropped); the
 next reading loads it again, which takes about 7 s. `/api/status` stays `ready`
 meanwhile, with `"loaded": false`, and the voice list is still served.
 `VOICE_TTS_IDLE_UNLOAD=<seconds>` changes the wait; `0` keeps the model loaded.
+On CUDA the drop hands back the VRAM too (RTX 5060 Ti: the card went from 2.09 GB
+used to 1.32 GB); what stays is the CUDA context, until the process ends.
 
 Every reading logs three lines on stderr, whatever `--log-level` says - under
 systemd, `journalctl --user -u voice-tts -f` shows them:
@@ -398,7 +412,7 @@ listener left) or `error ... error=<exception>`. The text is not logged unless
 
 | Endpoint | Response |
 | --- | --- |
-| `GET /api/status` | `{"state": "loading" \| "ready" \| "error"}` while the model warms up; once ready, `"loaded": false` while the model is dropped for being idle |
+| `GET /api/status` | `{"state": "loading" \| "ready" \| "error"}` while the model warms up; once ready, `"device": "cpu" \| "cuda" \| "dml"` and `"loaded": false` while the model is dropped for being idle |
 | `GET /api/version` | `{"version": "0.11.0"}` - the version the server runs (`voice-tts --version` is the CLI's own) |
 | `GET /api/voices` | the 25 preset voices with region, gender and description, then the cloned ones (`"cloned": true`), the default voice, `sampleRate` and `maxChars` |
 | `POST /api/voices/clone?name=<name>&filename=<file>` | clones a voice from the body (an audio file, `application/octet-stream`, at most 20 MB, at least 3 s); `filename` lends only its extension. Answers the new voice entry; `400` for a taken name, a short or unreadable clip |
@@ -597,8 +611,9 @@ carries on without one: the window closes as before, `serve` keeps serving.
 
 ## Notes
 
-- **No GPU is required.** The default install is the torch-free ONNX build, and
-  streaming runs on the CPU engine either way. The model is
+- **No GPU is required.** The default install is the torch-free ONNX build on the
+  CPU; the nvidia build runs the same model through vieneu's PyTorch engine on
+  CUDA instead, streams included (`docs/gpu.md`). The model is
   [`pnnbao-ump/VieNeu-TTS-v3-Turbo`](https://huggingface.co/pnnbao-ump/VieNeu-TTS-v3-Turbo)
   through the `vieneu` SDK (`requirements.txt`), with its fp32 ONNX graphs
   (`onnx_update`, 475 MB) - the reference quality. The int8 set (`onnx_int8`,

@@ -13,10 +13,18 @@ the release before it builds.
 - `tool-build.py --variant nvidia` sets up `.venv-nvidia` with torch 2.8.0+cu128
   (`requirements-nvidia.txt`), where the engine runs on an NVIDIA GPU, RTX 50xx
   included. Measured on an RTX 5060 Ti against an i5-14600K: a whole 82 s reading
-  in 2.3 s instead of 67 s, eight streams at once each at 1.5x real time, first
-  audio in 0.16 s; one stream alone is slower than that CPU (RTF 0.61 against
-  0.42). Cloned voices move between the CPU and GPU engines as they are. Details
-  in `docs/gpu.md`.
+  in 1.2 s instead of 25 s, eight streams at once each at about 3x real time, first
+  audio in 0.06 s instead of 0.23 s; one stream alone runs about as fast as on that
+  CPU (RTF 0.30 against 0.38). Cloned voices move between the CPU and GPU engines
+  as they are. Details in `docs/gpu.md`.
+- `VOICE_TTS_DEVICE=auto|cpu|cuda|dml` picks where the engine runs; `auto` takes
+  CUDA, then DirectML, then the CPU, and a named device that is missing fails the
+  load with the reason in `/api/status`. `/api/status` gains `"device"`, and
+  `voice-tts status` prints it (`ready (cuda)`). On CUDA up to 8 readings run at
+  once by default, the first stream's graph is captured during the load, the idle
+  drop hands the VRAM back, and a file reading (or one of three words or fewer)
+  runs alone in its turn: it may capture a CUDA graph, which a stream running
+  beside it would break - along with every later stream, until a restart.
 
 ## [0.11.0] - 2026-10-19
 

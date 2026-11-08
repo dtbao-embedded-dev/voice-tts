@@ -582,7 +582,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(state, ensure_ascii=False))
     else:
-        print(state["state"] + (f": {state['detail']}" if state.get("detail") else ""))
+        print(state["state"] + (f" ({state['device']})" if state.get("device") else "")
+              + (f": {state['detail']}" if state.get("detail") else ""))
     return 0 if state["state"] == "ready" else 1
 
 
