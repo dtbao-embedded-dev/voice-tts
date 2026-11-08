@@ -34,46 +34,52 @@ What it needs:
 The same 226-character paragraph (about 12.5 s of speech), default voice, read
 with `infer_stream` the way the app streams it, after one warm-up reading. "RTF
 each" is wall time over audio length per reading; "throughput" is the audio of all
-readings over the wall time of the batch.
+readings over the wall time of the batch. Run back to back with the machine
+otherwise idle (CPU ~8 %): an earlier round, taken while something else kept the
+CPU busy, came out about twice as slow on *both* engines, which says how much the
+GPU engine, too, leans on one fast CPU core.
 
 | Engine | Readings at once | First audio | RTF each | Throughput | VRAM peak |
 | --- | --- | --- | --- | --- | --- |
-| CPU (ONNX fp32) | 1 | 0.28 s | 0.42 | 2.4x real time | - |
-| CPU (ONNX fp32) | 2 | 0.45 s | 1.73 | 1.1x | - |
-| CPU (ONNX fp32) | 4 | 2.20 s | 3.61 | 1.0x | - |
-| CUDA, `max_streams=8` | 1 | 0.16 s | 0.61 | 1.6x | 718 MiB |
-| CUDA, `max_streams=8` | 8 | 0.25 s | 0.68 | 11.6x | 718 MiB |
-| CUDA, `max_streams=16` (vieneu default) | 1 | 0.19 s | 0.70 | 1.4x | 1089 MiB |
-| CUDA, `max_streams=16` | 16 | 0.40 s | 0.85 | 18.0x | 1089 MiB |
+| CPU (ONNX fp32) | 1 | 0.23 s | 0.38 | 2.6x real time | - |
+| CPU (ONNX fp32) | 2 | 0.41 s | 0.61 | 2.7x | - |
+| CPU (ONNX fp32) | 4 | 0.97 s | 1.28 | 2.8x | - |
+| CUDA, `max_streams=8` (the app's) | 1 | 0.06 s | 0.30 | 3.3x | 718 MiB |
+| CUDA, `max_streams=8` | 8 | 0.12 s | 0.34 | 22.3x | 718 MiB |
+| CUDA, `max_streams=16` (vieneu's default) | 1 | 0.09 s | 0.37 | 2.7x | 1089 MiB |
+| CUDA, `max_streams=16` | 16 | 0.17 s | 0.39 | 38.6x | 1089 MiB |
 
 A whole reading (`infer`, what a WAV/MP3/OGG request runs), 1336 characters:
 
 | Engine | Audio | Wall | RTF |
 | --- | --- | --- | --- |
-| CPU (ONNX fp32) | 81.5 s | 67.1 s | 0.82 |
-| CUDA | 82.1 s | 2.3 s | **0.03** |
+| CPU (ONNX fp32) | 81.2 s | 24.8 s | 0.31 |
+| CUDA | 83.2 s | 1.2 s | **0.01** |
 
 What that means:
 
 - **Several listeners, or whole files: the GPU wins outright.** Eight streams at
-  once each still run at 1.5x real time; on the CPU a second stream already falls
-  behind. A whole reading is about 29x faster.
-- **One stream: the GPU is slower than this CPU** (RTF 0.61 against 0.42), though
-  still well ahead of real time, and its first audio comes sooner. The time goes to
-  the codec: per frame the backbone's CUDA graph takes about 9 ms, decoding the
-  frame's audio with the PyTorch MOSS codec about 39 ms. GPU load sits at 20-30 %,
-  so it is launch-bound - many small eager kernels - not compute-bound. Decoding
-  every 8 or 16 frames instead of every 4 changed nothing.
+  once each still run at about 3x real time, where the CPU tops out near 2.7x of
+  audio per second however many share it. A whole reading is about 20x faster.
+- **One stream: a little faster than this CPU** (RTF 0.30 against 0.38), with the
+  first audio four times sooner. The time goes to the codec: per frame the
+  backbone's CUDA graph takes about 6 ms, decoding the frame's audio with the
+  PyTorch MOSS codec about 18 ms. GPU load stays around 20-30 %, so it is
+  launch-bound - many small eager kernels on one CPU thread - not compute-bound.
+  Decoding every 8 or 16 frames instead of every 4 changed nothing.
 - `max_streams` sizes the CUDA graph the scheduler replays every frame, whether one
-  slot is busy or all of them: 16 slots cost a single stream 0.70 against 0.61 at 8.
-- The first stream after a load captures that graph: in `tool-build.py --check` it
-  took 2.3 s to its first audio, the next one 0.09 s.
+  slot is busy or all of them: 16 slots cost a single stream 0.37 against 0.30 at 8.
+- The first stream after a load captures that graph: 2.4 s to its first audio, 0.06 s
+  for the next one. The app reads a word during the load for that reason.
 - The engine holds the CUDA graph and the weights in about 0.4-1.1 GB of VRAM
-  (`max_streams` 1-16), against 1.2 GB of RAM for the CPU engine.
+  (`max_streams` 1-16), against 1.2 GB of RAM for the CPU engine. The server process
+  as a whole added 1.0 GB to the card's use (CUDA context included); dropping the
+  model when idle hands back only ~0.1 GB of that - the context stays until the
+  process ends.
 
-Not done, worth trying: stream on the GPU as a sequence of whole chunks - one
-120-character chunk via `infer` took 0.7 s for 6.2 s of audio (RTF 0.12) - with the
-first chunk through the scheduler for its 0.16 s start.
+Not done, worth trying: stream on the GPU as a sequence of whole chunks (one
+120-character chunk via `infer` ran at RTF 0.12 in the loaded round), with the
+first chunk through the scheduler for its quick start.
 
 ### Cloned voices across engines
 
