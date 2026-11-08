@@ -1534,6 +1534,28 @@ def check_build_variants() -> None:
           "cpu unchanged, nvidia on torch cu128")
 
 
+def check_installer_variants() -> None:
+    """Each installer names its variant, and the two installers are told apart
+    everywhere Windows keeps them: folder, Settings > Apps entry, Start Menu.
+    Each removes the other, since they share the ports and the one-app rule."""
+    tool_build = load_tool_build()
+    assert tool_build.setup_name("cpu", "1.2.3") == "VoiceTTS-cpu-1.2.3-setup.exe"
+    assert tool_build.setup_name("nvidia", "1.2.3") == "VoiceTTS-nvidia-1.2.3-setup.exe"
+    nsi = (ROOT / "docs/scripts/voice-tts.nsi").read_text(encoding="utf-8")
+    keys = re.findall(r'!define UNINST_KEY "\$\{UNINST_ROOT\}\\(\S+)"', nsi)
+    others = re.findall(r'!define OTHER_KEY "\$\{UNINST_ROOT\}\\(\S+)"', nsi)
+    names = re.findall(r'!define NAME "([^"]+)"', nsi)
+    assert keys == ["VoiceTTS", "VoiceTTS-NVIDIA"], keys
+    assert others == keys[::-1], f"each variant must remove the other: {others}"
+    assert len(set(names)) == 2 and "Voice TTS" in names, names
+    # The cpu variant keeps the key and name 0.11 installed under, so it updates
+    # an existing install in place instead of sitting beside it.
+    assert '!if "${VARIANT}" == "cpu"\n  !define NAME "Voice TTS"' in nsi
+    assert nsi.count("!insertmacro RemoveOtherVariant") >= 1
+    print("installer variants: cpu and nvidia apart in folder, Apps entry and Start Menu, "
+          "each removes the other")
+
+
 def check_release_notes() -> None:
     """The release publishes the CHANGELOG section of ``cli.__version__``."""
     def notes(version: str) -> subprocess.CompletedProcess:
@@ -1576,6 +1598,7 @@ def run_checks() -> int:
     check_engine_threads()
     check_model_precision()
     check_build_variants()
+    check_installer_variants()
     check_release_notes()
     check_tray()
     check_gui_port()

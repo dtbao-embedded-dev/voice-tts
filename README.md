@@ -164,7 +164,7 @@ done, so later runs start in seconds.
 | `python docs/scripts/tool-build.py` | set up if needed, then launch the app |
 | `python docs/scripts/tool-build.py --check` | run the smoke test |
 | `python docs/scripts/tool-build.py --package` | build `dist/VoiceTTS/`, model included |
-| `python docs/scripts/tool-build.py --installer` | wrap it in `dist/VoiceTTS-<version>-setup.exe` (needs NSIS) |
+| `python docs/scripts/tool-build.py --installer` | wrap it in `dist/VoiceTTS-cpu-<version>-setup.exe` (needs NSIS) |
 | `python docs/scripts/tool-build.py --setup` | prepare the environment and stop |
 | `python docs/scripts/tool-build.py --variant nvidia` | the same on `.venv-nvidia`: torch cu128, engine on the NVIDIA GPU |
 
@@ -766,9 +766,13 @@ and its preset voices (Apache-2.0, see *Licence* under Notes).
 python docs/scripts/tool-build.py --package --server-only   # dist/voice-tts, locally
 python docs/scripts/tool-build.py --smoke dist/voice-tts
 python docs/scripts/tool-build.py --package && python docs/scripts/tool-build.py --installer
-python docs/scripts/tool-build.py --smoke-installer dist/VoiceTTS-0.6.0-setup.exe
+python docs/scripts/tool-build.py --smoke-installer dist/VoiceTTS-cpu-0.6.0-setup.exe --device cpu
 python docs/scripts/tool-build.py --release-notes 0.5.0     # the notes a v0.5.0 tag publishes
 ```
+
+`--device cpu|cuda|dml` makes `--smoke`/`--smoke-installer` run the engine there and
+fail unless `/api/status` reports it - a GPU build that quietly fell back to the
+CPU would otherwise pass.
 
 ## License
 

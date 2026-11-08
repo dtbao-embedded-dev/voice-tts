@@ -2,11 +2,16 @@
 ; into Program Files (UAC prompt), with an all-users Start Menu entry, optional
 ; desktop shortcut and an entry in Settings > Apps that uninstalls it.
 ;
-; Built by `python docs/scripts/tool-build.py --installer`, which passes:
+; Built by `python docs/scripts/tool-build.py --installer [--variant V]`, which passes:
+;   /DVARIANT=cpu                the engine build: cpu, or nvidia (CUDA)
 ;   /DVERSION=0.5.0              cli.__version__
-;   /DSRC=<root>\dist\VoiceTTS   the PyInstaller one-folder build
+;   /DSRC=<root>\dist\VoiceTTS   the build to install
 ;   /DICON=<path>.ico            the app icon, drawn by icon.py
-;   /DOUT=<root>\dist\VoiceTTS-0.5.0-setup.exe
+;   /DOUT=<root>\dist\VoiceTTS-cpu-0.5.0-setup.exe
+;
+; Each variant has its own folder, Settings > Apps entry and Start Menu name, and
+; installing one removes the other: they share the window's port, the API port
+; and the one-app-per-user rule, so two side by side would fight over them.
 ;
 ; The app folder is "Voice TTS", not "VoiceTTS": tool-install.py puts a source
 ; install (its own venv) in %LOCALAPPDATA%\Programs\VoiceTTS, and the two must
@@ -22,9 +27,23 @@ Unicode true
 SetCompressor /SOLID lzma
 SetCompressorDictSize 64
 
-!define NAME "Voice TTS"
+!ifndef VARIANT
+  !define VARIANT "cpu"
+!endif
+!define UNINST_ROOT "Software\Microsoft\Windows\CurrentVersion\Uninstall"
+!if "${VARIANT}" == "cpu"
+  !define NAME "Voice TTS"
+  !define UNINST_KEY "${UNINST_ROOT}\VoiceTTS"
+  !define OTHER_KEY "${UNINST_ROOT}\VoiceTTS-NVIDIA"
+!else if "${VARIANT}" == "nvidia"
+  !define NAME "Voice TTS NVIDIA"
+  !define UNINST_KEY "${UNINST_ROOT}\VoiceTTS-NVIDIA"
+  !define OTHER_KEY "${UNINST_ROOT}\VoiceTTS"
+!else
+  !error "VARIANT must be cpu or nvidia, not ${VARIANT}"
+!endif
+; Both variants' launchers carry this name, so StopApp stops either.
 !define EXE "VoiceTTS.exe"
-!define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\VoiceTTS"
 
 Name "${NAME}"
 OutFile "${OUT}"
@@ -98,10 +117,26 @@ FunctionEnd
   DeleteRegKey HKCU "${UNINST_KEY}"
 !macroend
 
+; The other variant, if it is installed: its own uninstaller, in place and waited
+; for, then what an in-place uninstaller cannot delete.
+!macro RemoveOtherVariant
+  ReadRegStr $1 HKLM "${OTHER_KEY}" "InstallLocation"
+  ${If} $1 != ""
+  ${AndIf} ${FileExists} "$1\uninstall.exe"
+    DetailPrint "Gỡ bản Voice TTS khác trong $1"
+    ExecWait '"$1\uninstall.exe" /S _?=$1'
+    Delete "$1\uninstall.exe"
+    RMDir "$1"
+  ${EndIf}
+  DeleteRegKey HKLM "${OTHER_KEY}"
+!macroend
+
+!if "${VARIANT}" == "cpu"
 Section "${NAME}" SecApp
   SectionIn RO
   !insertmacro StopApp
   !insertmacro RemovePerUserInstall
+  !insertmacro RemoveOtherVariant
   ; An update must not keep files the new build dropped: they would shadow it.
   RMDir /r "$INSTDIR\_internal"
   SetOutPath "$INSTDIR"
@@ -123,6 +158,7 @@ Section "${NAME}" SecApp
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   WriteRegDWORD HKLM "${UNINST_KEY}" "EstimatedSize" $0
 SectionEnd
+!endif
 
 Section "Lối tắt trên Desktop" SecDesktop
   CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\voice-tts.ico"

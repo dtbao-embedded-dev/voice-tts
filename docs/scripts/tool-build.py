@@ -4,16 +4,20 @@
     python docs/scripts/tool-build.py             # set up (if needed) and launch
     python docs/scripts/tool-build.py --check     # set up and run the smoke test
     python docs/scripts/tool-build.py --package   # set up and build dist/VoiceTTS/
-    python docs/scripts/tool-build.py --installer # wrap it in dist/VoiceTTS-<ver>-setup.exe
+    python docs/scripts/tool-build.py --installer # wrap it in dist/VoiceTTS-cpu-<ver>-setup.exe
     python docs/scripts/tool-build.py --setup     # set up only
 
     python docs/scripts/tool-build.py --package --server-only   # dist/voice-tts: console,
                                                                 # server + CLI, no window
     python docs/scripts/tool-build.py --smoke dist/voice-tts    # run a build offline as a
                                                                 # server and read a sentence
-    python docs/scripts/tool-build.py --smoke-installer dist/VoiceTTS-0.6.0-setup.exe
+    python docs/scripts/tool-build.py --smoke-installer dist/VoiceTTS-cpu-0.6.0-setup.exe
         # install silently into a temp dir, --smoke it, uninstall it. Like every
         # install, it stops a running VoiceTTS.exe first.
+    python docs/scripts/tool-build.py --smoke dist/VoiceTTS/VoiceTTS.exe --device cpu
+        # --device: run the engine there, and fail unless /api/status says it does
+
+    --variant cpu|nvidia|amd picks the engine build and its venv (default cpu).
     python docs/scripts/tool-build.py --release-notes 0.5.0     # that version's CHANGELOG
                                                                 # section, for the release
 
@@ -312,30 +316,54 @@ def find_makensis() -> str:
     return found
 
 
+def setup_name(variant: str, version: str) -> str:
+    """The installer file a variant's --installer writes into dist/."""
+    return f"VoiceTTS-{variant}-{version}-setup.exe"
+
+
 def installer() -> Path:
-    """Wrap the desktop folder build in ``dist/VoiceTTS-<version>-setup.exe``."""
+    """Wrap the variant's build in ``dist/VoiceTTS-<variant>-<version>-setup.exe``."""
     sys.path.insert(0, str(ROOT))
     import cli
 
+    if VARIANT != "cpu":
+        sys.exit(f"ERROR: no installer for the {VARIANT} variant yet")
     exe = exe_path(False)
     if not exe.exists():
         sys.exit(f"ERROR: {exe} is missing - run --package first")
-    out = ROOT / "dist" / f"VoiceTTS-{cli.__version__}-setup.exe"
+    out = ROOT / "dist" / setup_name(VARIANT, cli.__version__)
     run([str(PY), "-c", "import sys, icon; icon.save_ico(sys.argv[1])", str(EXE_ICON)])
     t0 = step("installer (NSIS, compressing the model)")
     # The .nsi is UTF-8 without a BOM; makensis would read it as ANSI.
-    run([find_makensis(), "/V2", "/INPUTCHARSET", "UTF8", f"/DVERSION={cli.__version__}",
-         f"/DSRC={exe.parent}", f"/DICON={EXE_ICON}", f"/DOUT={out}", str(NSI)])
+    run([find_makensis(), "/V2", "/INPUTCHARSET", "UTF8", f"/DVARIANT={VARIANT}",
+         f"/DVERSION={cli.__version__}", f"/DSRC={exe.parent}", f"/DICON={EXE_ICON}",
+         f"/DOUT={out}", str(NSI)])
     done(t0)
     print(f"\n{out}  ({out.stat().st_size / 1e6:.0f} MB)")
     return out
 
 
-def smoke_installer(setup_exe: Path) -> int:
+def installed_command(target: Path) -> tuple[list[str], bool]:
+    """How to start what an installer put in ``target``, and whether it runs offline.
+
+    The cpu build is a frozen exe with the model inside. The nvidia build is a
+    Python of its own that runs the app's sources, with the model in the user's
+    HuggingFace cache - fetched on the first start.
+    """
+    frozen = target / "VoiceTTS.exe"
+    if frozen.exists():
+        return [str(frozen)], True
+    launcher = target / "python" / "VoiceTTS.exe"
+    if launcher.exists():
+        return [str(launcher), str(target / "app" / "cli.py")], False
+    sys.exit(f"ERROR: the installer put no VoiceTTS.exe in {target}")
+
+
+def smoke_installer(setup_exe: Path, device: str | None = None) -> int:
     """Install ``setup_exe`` silently into a temp dir, smoke-test it, uninstall it.
 
-    That is what a user gets: the installed exe runs offline, and the
-    uninstaller leaves nothing behind in its folder.
+    That is what a user gets: the installed app runs, and the uninstaller
+    leaves nothing behind in its folder.
     """
     import tempfile
 
@@ -348,11 +376,9 @@ def smoke_installer(setup_exe: Path) -> int:
         if getattr(exc, "winerror", None) == 740:
             sys.exit("ERROR: the installer needs admin - run this from an elevated terminal")
         raise
-    exe = target / "VoiceTTS.exe"
-    if not exe.exists():
-        sys.exit(f"ERROR: the installer did not put {exe.name} in {target}")
+    command, offline = installed_command(target)
     print(f"installer: installed into {target}", flush=True)
-    code = smoke(exe)
+    code = smoke(command, device=device, offline=offline)
     # _?= runs the uninstaller in place and waits for it, instead of it copying
     # itself to %TEMP% and returning at once; it then cannot delete itself.
     # Unquoted and last, like /D: NSIS takes the rest of the line as the path.
@@ -366,35 +392,47 @@ def smoke_installer(setup_exe: Path) -> int:
     return code
 
 
-def smoke(exe: Path) -> int:
-    """Run a packaged build as a server, offline, and have it read one sentence.
+def smoke(command: list[str], device: str | None = None, offline: bool = True) -> int:
+    """Run a packaged build as a server and have it read one sentence.
 
-    This is the check a release ships on: the file starts with no network, its
-    bundled model loads, and the audio it returns is speech-length and not
-    silence. The CLI side is ``cli.py`` from this checkout, standard library only.
+    This is the check a release ships on: the build starts - with no network
+    when its model is inside (``offline``) - the model loads, on ``device`` when
+    one is named, and the audio it returns is speech-length and not silence.
+    The CLI side is ``cli.py`` from this checkout, standard library only.
     """
+    import json
     import socket
     import tempfile
+    import urllib.request
     import wave
     from array import array
 
     sys.path.insert(0, str(ROOT))
     import cli
 
-    exe = exe.resolve()
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
+    env = dict(os.environ)
+    if offline:
+        env["HF_HUB_OFFLINE"] = "1"
+    if device:
+        env["VOICE_TTS_DEVICE"] = device
     log = tempfile.TemporaryFile()
-    proc = subprocess.Popen([str(exe), "serve", "--port", str(port), "--log-level", "warning"],
-                            env={**os.environ, "HF_HUB_OFFLINE": "1"},
-                            stdout=log, stderr=subprocess.STDOUT)
-    print(f"smoke: {exe.name} serving on {url} (pid {proc.pid})", flush=True)
+    proc = subprocess.Popen([*command, "serve", "--port", str(port), "--log-level", "warning"],
+                            env=env, stdout=log, stderr=subprocess.STDOUT)
+    print(f"smoke: {Path(command[0]).name} serving on {url} (pid {proc.pid})", flush=True)
     passed = False
     try:
-        if cli.main(["status", "--server", url, "--wait", "600"]) != 0:
+        # A build that downloads its model first may take a while longer.
+        if cli.main(["status", "--server", url, "--wait", "600" if offline else "1800"]) != 0:
             raise SystemExit("ERROR: the build never reported ready")
+        with urllib.request.urlopen(f"{url}/api/status", timeout=30) as resp:
+            ran_on = json.load(resp).get("device")
+        print(f"smoke: engine on {ran_on}", flush=True)
+        if device and ran_on != device:
+            raise SystemExit(f"ERROR: asked for {device}, the engine runs on {ran_on}")
         out = ROOT / "out" / "package-smoke.wav"
         out.parent.mkdir(exist_ok=True)
         if cli.main(["speak", SMOKE_TEXT, "--server", url, "-o", str(out)]) != 0:
@@ -465,6 +503,9 @@ def main() -> int:
                       help="print that version's CHANGELOG.md section and stop")
     ap.add_argument("--server-only", action="store_true",
                     help="with --setup/--package: server + CLI only, no window or tray")
+    ap.add_argument("--device", choices=["cpu", "cuda", "dml"],
+                    help="with --smoke/--smoke-installer: run the engine there and fail "
+                         "unless it does")
     ap.add_argument("--variant", choices=list(VARIANTS), default="cpu",
                     help="engine build: cpu (default), nvidia (CUDA) or amd (DirectML); "
                          "each has its own venv")
@@ -476,9 +517,9 @@ def main() -> int:
     if args.release_notes:
         return release_notes(args.release_notes)
     if args.smoke:
-        return smoke(args.smoke)
+        return smoke([str(args.smoke.resolve())], device=args.device)
     if args.smoke_installer:
-        return smoke_installer(args.smoke_installer)
+        return smoke_installer(args.smoke_installer, device=args.device)
     if args.installer:
         installer()
         return 0
