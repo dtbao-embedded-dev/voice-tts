@@ -1565,8 +1565,26 @@ def check_installer_variants() -> None:
     assert "requirements-nvidia.txt" in nsi and "${PIPWHL}\\pip\" install" in nsi
     assert re.search(r"\$\{If\} \$0 != 0\s+MessageBox MB_ICONSTOP[^\n]*\n\s+Abort", nsi)
     assert "torch\\lib\\*.lib" in nsi
+    # The release builds both installers, and ships what --installer wrote for each.
+    import fnmatch
+
+    import yaml
+
+    workflow = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]["build"]["strategy"]["matrix"]["include"]
+    assets = [j["asset"] for j in jobs]
+    assert assets == ["VoiceTTS-cpu-windows-x64-setup.exe",
+                      "VoiceTTS-gpu-nvidia-windows-x64-setup.exe", "voice-tts-linux-x86_64"], assets
+    for job in jobs[:2]:
+        variant = job["flags"].split("--variant ")[1]
+        made = "dist/" + tool_build.setup_name(variant, "0.11.0")
+        assert fnmatch.fnmatch(made, job["ship"]), f"{job['ship']} does not match {made}"
+    steps = " ".join(s.get("run", "") for s in workflow["jobs"]["build"]["steps"])
+    assert "--installer ${{ matrix.flags }}" in steps, "the installer step must build the variant"
+    assert steps.count("--device cpu") == 2, "both smokes must insist on the device they get"
     print("installer variants: cpu and nvidia apart in folder, Apps entry and Start Menu, "
-          "each removes the other; nvidia brings its Python and pip-installs torch")
+          "each removes the other; nvidia brings its Python and pip-installs torch; "
+          "the release builds and ships both")
 
 
 def check_release_notes() -> None:

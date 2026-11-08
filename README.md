@@ -30,7 +30,7 @@ Desktop app that reads mixed Vietnamese/English text aloud, powered by
 
 | You want | Get it with | Then |
 | --- | --- | --- |
-| The app on a Windows PC | [Releases](https://github.com/dtbao-embedded-dev/voice-tts/releases): `VoiceTTS-windows-x64-setup.exe`, or `python docs/scripts/tool-install.py` | open *Voice TTS*, type, press **Đọc** |
+| The app on a Windows PC | [Releases](https://github.com/dtbao-embedded-dev/voice-tts/releases): `VoiceTTS-cpu-windows-x64-setup.exe` (`VoiceTTS-gpu-nvidia-windows-x64-setup.exe` with an NVIDIA card), or `python docs/scripts/tool-install.py` | open *Voice TTS*, type, press **Đọc** |
 | A server for the whole LAN | the release binary under systemd ([Linux (binary + systemd)](#linux-binary--systemd)), or Docker: `python docs/scripts/tool-install.py --remote user@linux-host` | open `http://<host>:8760/?token=<token>` |
 | Text to audio from a script | `voice-tts speak ... -o out.wav` | see [Command line](#command-line) |
 | A Linux binary, no Docker | Releases: `voice-tts-linux-x86_64` | `./voice-tts-linux-x86_64 serve --host 0.0.0.0`; as a service, see [Linux (binary + systemd)](#linux-binary--systemd) |
@@ -770,14 +770,17 @@ notes are that section, with these files and `SHA256SUMS`:
 
 | File | What it is |
 | --- | --- |
-| `VoiceTTS-windows-x64-setup.exe` | the desktop app's installer (all users, `C:\Program Files`, asks for admin): window + tray + every subcommand, model inside |
+| `VoiceTTS-cpu-windows-x64-setup.exe` | the desktop app's installer (all users, `C:\Program Files`, asks for admin): window + tray + every subcommand, model inside |
+| `VoiceTTS-gpu-nvidia-windows-x64-setup.exe` | the same app on an NVIDIA GPU: 11 MB, fetches torch cu128 (~3.3 GB) with pip while it installs, model on first start |
 | `voice-tts-linux-x86_64` | console server + CLI (`serve`, `speak`, `voices`, `status`), model inside, no window |
 
 Each file is smoke-tested before it ships: `tool-build.py --smoke <file>` starts it
 as a server with `HF_HUB_OFFLINE=1`, waits for the bundled model and has it read a
-mixed sentence. The installer gets the same test after a silent install into a temp
+mixed sentence. The installers get the same test after a silent install into a temp
 folder (`--smoke-installer`, from an elevated terminal locally), and then must uninstall without leaving a file
-behind. *Run workflow* in the Actions tab does the build and the test
+behind. The runners have no GPU, so CI smokes the nvidia installer on its CPU
+fallback (`--device cpu`); its CUDA path is checked by hand on an NVIDIA machine
+with `--smoke-installer dist/VoiceTTS-nvidia-<version>-setup.exe --device cuda`. *Run workflow* in the Actions tab does the build and the test
 without publishing; the files stay as artifacts for 14 days. The Linux binary is
 built on `ubuntu-latest`, so it needs a glibc at least as new as that runner's;
 older distributions use the Docker image instead. A release redistributes the model
