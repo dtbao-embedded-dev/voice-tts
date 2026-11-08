@@ -212,6 +212,27 @@ The two live side by side: this one in `%LOCALAPPDATA%\Programs\VoiceTTS` with a
 shortcut for this user, the installer's in `C:\Program Files\Voice TTS` with one for
 every user, so the Start Menu lists *Voice TTS* twice while both are installed.
 
+### Windows with an NVIDIA GPU
+
+```
+python docs/scripts/tool-build.py --package --variant nvidia   # dist/VoiceTTS-nvidia
+python docs/scripts/tool-build.py --installer --variant nvidia # dist/VoiceTTS-nvidia-<version>-setup.exe
+```
+
+The nvidia installer is small (11 MB) because it carries no model and no torch: it
+installs a Python 3.12 of its own into `C:\Program Files\Voice TTS NVIDIA` and has
+pip fetch torch 2.8.0+cu128 and the rest there - about 3.3 GB, so it needs the
+internet and a few minutes, and the folder ends up near 5.3 GB (torch's 2.6 GB of
+link libraries are deleted afterwards; the app never loads them). The model comes
+into the user's HuggingFace cache on the first start, as from a source checkout.
+Without a usable NVIDIA GPU the installer says so and the app runs on the CPU.
+The Start Menu entry is *Voice TTS NVIDIA*, run by that Python's `pythonw.exe`
+under the name `VoiceTTS.exe`.
+
+The cpu and nvidia installers replace each other: they share the window's port,
+the API port and the one-app-per-user rule, so installing one uninstalls the other.
+A `tool-install.py` install is separate from both and stays.
+
 ### Linux (binary + systemd)
 
 No Docker, no Python, no download on first start: the release binary carries the

@@ -1551,9 +1551,22 @@ def check_installer_variants() -> None:
     # The cpu variant keeps the key and name 0.11 installed under, so it updates
     # an existing install in place instead of sitting beside it.
     assert '!if "${VARIANT}" == "cpu"\n  !define NAME "Voice TTS"' in nsi
-    assert nsi.count("!insertmacro RemoveOtherVariant") >= 1
+    assert nsi.count("!insertmacro RemoveOtherVariant") == 2, "both variants remove the other"
+
+    # The nvidia build: an embeddable Python that finds the app through its ._pth
+    # (it adds no script folder of its own) and turns site-packages on for pip.
+    pth = tool_build.pth_lines()
+    assert "..\\app" in pth and "import site" in pth and "Lib\\site-packages" in pth, pth
+    url, sha = tool_build.EMBED_PYTHON
+    assert url.endswith("-embed-amd64.zip") and re.fullmatch(r"[0-9a-f]{64}", sha), (url, sha)
+    assert "3.12." in url, "the venvs and every wheel the app needs are cp312"
+    # It installs the nvidia requirements with pip at install time, fails loudly
+    # without them, and drops torch's link libraries the app never loads.
+    assert "requirements-nvidia.txt" in nsi and "${PIPWHL}\\pip\" install" in nsi
+    assert re.search(r"\$\{If\} \$0 != 0\s+MessageBox MB_ICONSTOP[^\n]*\n\s+Abort", nsi)
+    assert "torch\\lib\\*.lib" in nsi
     print("installer variants: cpu and nvidia apart in folder, Apps entry and Start Menu, "
-          "each removes the other")
+          "each removes the other; nvidia brings its Python and pip-installs torch")
 
 
 def check_release_notes() -> None:

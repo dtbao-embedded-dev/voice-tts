@@ -316,6 +316,132 @@ def find_makensis() -> str:
     return found
 
 
+# The nvidia installer ships a Python of its own instead of a frozen bundle:
+# torch cu128 is ~3.3 GB, past what NSIS and a GitHub Release file can hold, so
+# the installer fetches it with pip at install time. The embeddable zip's SHA256
+# was taken from the file whose MD5 matched python.org's published one.
+EMBED_PYTHON = ("https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip",
+                "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3")
+PIP_PIN = "pip==26.3"
+# Downloads kept between builds; outside build/ and dist/, which --clean wipes.
+BUILD_CACHE = ROOT / ".build-cache"
+NVIDIA_STAGE = ROOT / "dist" / "VoiceTTS-nvidia"
+
+
+def load_tool_install():
+    """docs/scripts/tool-install.py as a module: its file list and exe resource writer."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("tool_install", ROOT / "docs/scripts/tool-install.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def fetch(url: str, sha256: str) -> Path:
+    """``url`` in BUILD_CACHE, downloaded once and checked against ``sha256``."""
+    import urllib.request
+
+    path = BUILD_CACHE / url.rsplit("/", 1)[-1]
+    if not path.exists() or hashlib.sha256(path.read_bytes()).hexdigest() != sha256:
+        BUILD_CACHE.mkdir(exist_ok=True)
+        with urllib.request.urlopen(url, timeout=120) as resp:
+            data = resp.read()
+        got = hashlib.sha256(data).hexdigest()
+        if got != sha256:
+            sys.exit(f"ERROR: {url} has SHA256 {got}, expected {sha256}")
+        path.write_bytes(data)
+    return path
+
+
+def pth_lines() -> list[str]:
+    """The embedded Python's search path: its own stdlib, its site-packages, the app.
+
+    An embeddable Python reads only what python312._pth lists - not even the
+    running script's folder - so the app's folder goes in here, and ``import
+    site`` turns on site-packages for what pip installs.
+    """
+    return ["python312.zip", ".", r"Lib\site-packages", r"..\app", "import site"]
+
+
+def stage_nvidia() -> Path:
+    """Lay out ``dist/VoiceTTS-nvidia``: the embeddable Python, its launcher, the app.
+
+    python/            Python 3.12 embeddable, python312._pth pointing at ../app
+    python/VoiceTTS.exe  its pythonw.exe under the app's name, version and icon
+    python/pip-*.whl   pip, run straight from the wheel by the installer
+    app/               the app's sources, web/ and the requirements chain
+    """
+    import zipfile
+
+    tool_install = load_tool_install()
+    sys.path.insert(0, str(ROOT))
+    import cli
+
+    if NVIDIA_STAGE.exists():
+        shutil.rmtree(NVIDIA_STAGE)
+    python, app_dir = NVIDIA_STAGE / "python", NVIDIA_STAGE / "app"
+    with zipfile.ZipFile(fetch(*EMBED_PYTHON)) as zf:
+        zf.extractall(python)
+    (python / "python312._pth").write_bytes(("\r\n".join(pth_lines()) + "\r\n").encode("ascii"))
+
+    run([sys.executable, "-m", "pip", "download", "--quiet", "--no-deps", "--dest",
+         str(BUILD_CACHE), PIP_PIN])
+    wheel = BUILD_CACHE / f"pip-{PIP_PIN.split('==')[1]}-py3-none-any.whl"
+    shutil.copy2(wheel, python / wheel.name)
+    build_sdist_wheels(python / "wheels")
+
+    app_dir.mkdir()
+    for name in (*tool_install.APP_FILES, "requirements-nvidia.txt"):
+        shutil.copy2(ROOT / name, app_dir / name)
+    for name in tool_install.APP_DIRS:
+        shutil.copytree(ROOT / name, app_dir / name)
+
+    launcher = python / "VoiceTTS.exe"
+    shutil.copy2(python / "pythonw.exe", launcher)
+    tool_install.set_exe_resources(launcher, cli.__version__, nvidia_icon(), launcher.name)
+    return NVIDIA_STAGE
+
+
+def build_sdist_wheels(dest: Path) -> list[str]:
+    """Wheels, in ``dest``, for every package of the nvidia requirements that
+    PyPI has only as source; the installer's pip takes them from there.
+
+    Building a source package needs setuptools in an isolated environment, and
+    an embeddable Python ignores the PYTHONPATH pip points that environment
+    with - so the installed Python cannot build one (proxy_tools, which
+    pywebview needs, failed exactly so). This Python resolves the same set, so
+    it has to be the 3.12 the installer ships.
+    """
+    import json
+    import tempfile
+
+    if sys.version_info[:2] != (3, 12):
+        sys.exit("ERROR: run this with Python 3.12, the version the nvidia build ships")
+    dest.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        report = Path(tmp) / "report.json"
+        run([sys.executable, "-m", "pip", "install", "--quiet", "--dry-run", "--ignore-installed",
+             "--report", str(report), "-r", str(ROOT / "requirements-nvidia.txt")])
+        resolved = json.loads(report.read_text(encoding="utf-8"))["install"]
+    sdists = [f"{p['metadata']['name']}=={p['metadata']['version']}" for p in resolved
+              if not p["download_info"]["url"].endswith(".whl")]
+    if sdists:
+        run([sys.executable, "-m", "pip", "wheel", "--quiet", "--no-deps", "--wheel-dir",
+             str(dest), *sdists])
+    print(f"  wheels built from source: {', '.join(sdists) or 'none'}", flush=True)
+    return sdists
+
+
+def nvidia_icon() -> Path:
+    """The app icon for the nvidia build, drawn with the Python running this
+    script (it needs Pillow): that build has no venv of its own to draw it with."""
+    BUILD_CACHE.mkdir(exist_ok=True)
+    ico = BUILD_CACHE / "voice-tts.ico"
+    run([sys.executable, "-c", "import sys, icon; icon.save_ico(sys.argv[1])", str(ico)])
+    return ico
+
+
 def setup_name(variant: str, version: str) -> str:
     """The installer file a variant's --installer writes into dist/."""
     return f"VoiceTTS-{variant}-{version}-setup.exe"
@@ -326,17 +452,26 @@ def installer() -> Path:
     sys.path.insert(0, str(ROOT))
     import cli
 
-    if VARIANT != "cpu":
-        sys.exit(f"ERROR: no installer for the {VARIANT} variant yet")
-    exe = exe_path(False)
-    if not exe.exists():
-        sys.exit(f"ERROR: {exe} is missing - run --package first")
+    if VARIANT == "cpu":
+        src = exe_path(False).parent
+        icon = EXE_ICON
+        run([str(PY), "-c", "import sys, icon; icon.save_ico(sys.argv[1])", str(icon)])
+        extra = []
+    elif VARIANT == "nvidia":
+        src, icon = NVIDIA_STAGE, nvidia_icon()
+        wheels = sorted((src / "python").glob("pip-*.whl"))
+        if not wheels:
+            sys.exit(f"ERROR: {src} has no pip wheel - run --package --variant nvidia first")
+        extra = [f"/DPIPWHL={wheels[-1].name}"]
+    else:
+        sys.exit(f"ERROR: there is no installer for the {VARIANT} variant")
+    if not src.exists():
+        sys.exit(f"ERROR: {src} is missing - run --package first")
     out = ROOT / "dist" / setup_name(VARIANT, cli.__version__)
-    run([str(PY), "-c", "import sys, icon; icon.save_ico(sys.argv[1])", str(EXE_ICON)])
-    t0 = step("installer (NSIS, compressing the model)")
+    t0 = step("installer (NSIS)")
     # The .nsi is UTF-8 without a BOM; makensis would read it as ANSI.
     run([find_makensis(), "/V2", "/INPUTCHARSET", "UTF8", f"/DVARIANT={VARIANT}",
-         f"/DVERSION={cli.__version__}", f"/DSRC={exe.parent}", f"/DICON={EXE_ICON}",
+         f"/DVERSION={cli.__version__}", f"/DSRC={src}", f"/DICON={icon}", *extra,
          f"/DOUT={out}", str(NSI)])
     done(t0)
     print(f"\n{out}  ({out.stat().st_size / 1e6:.0f} MB)")
@@ -371,6 +506,15 @@ def smoke_installer(setup_exe: Path, device: str | None = None) -> int:
     # NSIS wants /D last and unquoted, even with spaces in it - hence one string.
     try:
         subprocess.run(f'"{setup_exe.resolve()}" /S /D={target}', check=True)
+    except subprocess.CalledProcessError:
+        # The nvidia installer runs pip; its log says why that failed.
+        pip_log = target / "pip-install.log"
+        if pip_log.exists():
+            print(pip_log.read_text(encoding="utf-8", errors="replace")[-4000:], flush=True)
+        # It registers itself before pip runs: take that back off the machine.
+        if (target / "uninstall.exe").exists():
+            subprocess.run(f'"{target / "uninstall.exe"}" /S _?={target}')
+        raise
     except OSError as exc:
         # 740: the installer asks for admin, which CreateProcess cannot grant.
         if getattr(exc, "winerror", None) == 740:
@@ -523,6 +667,12 @@ def main() -> int:
     if args.installer:
         installer()
         return 0
+    if args.package and VARIANT == "nvidia":
+        # Nothing frozen and no model inside: no venv to set up for it either.
+        print(f"\n{stage_nvidia()}  (torch and the model come at install / first start)")
+        return 0
+    if args.package and VARIANT == "amd":
+        sys.exit("ERROR: the amd variant is for trying DirectML out; it has no package")
     setup(args.server_only)
     if args.setup:
         return 0

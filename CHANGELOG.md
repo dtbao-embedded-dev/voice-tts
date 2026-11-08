@@ -8,6 +8,11 @@ the release before it builds.
 
 ## [Unreleased]
 
+### Changed
+
+- The Windows installer is now `VoiceTTS-cpu-<version>-setup.exe`, beside the new
+  NVIDIA one; it installs and updates exactly as before.
+
 ### Added
 
 - `tool-build.py --variant nvidia` sets up `.venv-nvidia` with torch 2.8.0+cu128
@@ -22,6 +27,10 @@ the release before it builds.
   RTX 5060 Ti that is a few percent faster than the CPU; the whole engine on
   DirectML was five times slower, so its acoustic decoder stays on the CPU. Not
   shipped as an installer; untested on an AMD card.
+- An NVIDIA installer, `VoiceTTS-nvidia-<version>-setup.exe` (11 MB): it installs
+  a Python of its own into `C:\Program Files\Voice TTS NVIDIA` and fetches torch
+  cu128 with pip during the install (about 3.3 GB, internet needed; 5.3 GB on
+  disk). It and the CPU installer replace each other.
 - `VOICE_TTS_DEVICE=auto|cpu|cuda|dml` picks where the engine runs; `auto` takes
   CUDA, then DirectML, then the CPU, and a named device that is missing fails the
   load with the reason in `/api/status`. `/api/status` gains `"device"`, and

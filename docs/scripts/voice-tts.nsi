@@ -44,6 +44,15 @@ SetCompressorDictSize 64
 !endif
 ; Both variants' launchers carry this name, so StopApp stops either.
 !define EXE "VoiceTTS.exe"
+; What a shortcut starts. The cpu build is a frozen exe; the nvidia build is its
+; own Python's pythonw.exe under the app's name, running the app's sources.
+!if "${VARIANT}" == "cpu"
+  !define LAUNCH "$INSTDIR\${EXE}"
+  !define LAUNCH_ARGS ""
+!else
+  !define LAUNCH "$INSTDIR\python\${EXE}"
+  !define LAUNCH_ARGS '"$INSTDIR\app\cli.py" gui'
+!endif
 
 Name "${NAME}"
 OutFile "${OUT}"
@@ -66,7 +75,10 @@ VIAddVersionKey "LegalCopyright" "dtbao"
 !define MUI_ICON "${ICON}"
 !define MUI_UNICON "${ICON}"
 !define MUI_ABORTWARNING
-!define MUI_FINISHPAGE_RUN "$INSTDIR\${EXE}"
+; MUI wraps its run parameters in double quotes, which the nvidia launch's own
+; quoted path would break; a function runs it as written instead.
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_FUNCTION LaunchApp
 !define MUI_FINISHPAGE_RUN_TEXT "Mở ${NAME}"
 
 !insertmacro MUI_PAGE_DIRECTORY
@@ -97,6 +109,10 @@ VIAddVersionKey "LegalCopyright" "dtbao"
 
 Function .onInit
   !insertmacro MachineScope
+FunctionEnd
+
+Function LaunchApp
+  Exec '"${LAUNCH}" ${LAUNCH_ARGS}'
 FunctionEnd
 
 Function un.onInit
@@ -131,6 +147,21 @@ FunctionEnd
   DeleteRegKey HKLM "${OTHER_KEY}"
 !macroend
 
+; The entry in Settings > Apps, sized as the folder is now.
+!macro WriteUninstallEntry
+  WriteRegStr HKLM "${UNINST_KEY}" "DisplayName" "${NAME}"
+  WriteRegStr HKLM "${UNINST_KEY}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKLM "${UNINST_KEY}" "DisplayIcon" "$INSTDIR\voice-tts.ico"
+  WriteRegStr HKLM "${UNINST_KEY}" "Publisher" "dtbao"
+  WriteRegStr HKLM "${UNINST_KEY}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKLM "${UNINST_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  WriteRegStr HKLM "${UNINST_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
+  WriteRegDWORD HKLM "${UNINST_KEY}" "NoModify" 1
+  WriteRegDWORD HKLM "${UNINST_KEY}" "NoRepair" 1
+  ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
+  WriteRegDWORD HKLM "${UNINST_KEY}" "EstimatedSize" $0
+!macroend
+
 !if "${VARIANT}" == "cpu"
 Section "${NAME}" SecApp
   SectionIn RO
@@ -144,34 +175,75 @@ Section "${NAME}" SecApp
   File "/oname=voice-tts.ico" "${ICON}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
-  CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\voice-tts.ico"
+  CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "${LAUNCH}" "${LAUNCH_ARGS}" "$INSTDIR\voice-tts.ico"
+  !insertmacro WriteUninstallEntry
+SectionEnd
 
-  WriteRegStr HKLM "${UNINST_KEY}" "DisplayName" "${NAME}"
-  WriteRegStr HKLM "${UNINST_KEY}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKLM "${UNINST_KEY}" "DisplayIcon" "$INSTDIR\voice-tts.ico"
-  WriteRegStr HKLM "${UNINST_KEY}" "Publisher" "dtbao"
-  WriteRegStr HKLM "${UNINST_KEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKLM "${UNINST_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
-  WriteRegStr HKLM "${UNINST_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
-  WriteRegDWORD HKLM "${UNINST_KEY}" "NoModify" 1
-  WriteRegDWORD HKLM "${UNINST_KEY}" "NoRepair" 1
+!else
+; The nvidia build: a Python of its own and the app's sources, with torch cu128
+; and the rest fetched by pip here - ~3.3 GB, too big to carry inside.
+Section "${NAME}" SecApp
+  SectionIn RO
+  !insertmacro StopApp
+  !insertmacro RemoveOtherVariant
+  ; An update replaces the Python and the app whole: a package the new
+  ; requirements dropped would otherwise stay importable.
+  RMDir /r "$INSTDIR\python"
+  RMDir /r "$INSTDIR\app"
+  SetOutPath "$INSTDIR"
+  File /r "${SRC}\*.*"
+  File "/oname=voice-tts.ico" "${ICON}"
+  ; Written before pip runs, so a failed download still leaves a way to uninstall.
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+  !insertmacro WriteUninstallEntry
+
+  DetailPrint "Đang tải PyTorch CUDA và thư viện (~3.3 GB), mất vài phút..."
+  ; --no-cache-dir: a 3 GB copy in the admin's pip cache would be pure waste.
+  ; --log: what went wrong stays readable after a silent or failed install.
+  ; --find-links: wheels built for the packages PyPI has only as source, which
+  ; this Python cannot build itself (tool-build.py build_sdist_wheels).
+  nsExec::ExecToLog '"$INSTDIR\python\python.exe" "$INSTDIR\python\${PIPWHL}\pip" install --no-warn-script-location --disable-pip-version-check --no-cache-dir --log "$INSTDIR\pip-install.log" --find-links "$INSTDIR\python\wheels" -r "$INSTDIR\app\requirements-nvidia.txt"'
+  Pop $0
+  ${If} $0 != 0
+    MessageBox MB_ICONSTOP "Không tải được thư viện (pip trả về $0). Cần Internet để cài bản NVIDIA; chi tiết trong $INSTDIR\pip-install.log." /SD IDOK
+    Abort
+  ${EndIf}
+  ; torch ships 2.6 GB of .lib files and headers for building C++ extensions;
+  ; the app only loads its DLLs.
+  Delete "$INSTDIR\python\Lib\site-packages\torch\lib\*.lib"
+  RMDir /r "$INSTDIR\python\Lib\site-packages\torch\include"
+
+  nsExec::ExecToLog '"$INSTDIR\python\python.exe" -c "import sys, torch; print(torch.__version__, torch.cuda.is_available()); sys.exit(0 if torch.cuda.is_available() else 3)"'
+  Pop $0
+  ${If} $0 != 0
+    MessageBox MB_ICONEXCLAMATION "Không thấy GPU NVIDIA dùng được (cần driver mới). Voice TTS vẫn chạy, nhưng bằng CPU." /SD IDOK
+  ${EndIf}
+
+  CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "${LAUNCH}" '${LAUNCH_ARGS}' "$INSTDIR\voice-tts.ico"
+  ; Measured again now that the packages are in.
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   WriteRegDWORD HKLM "${UNINST_KEY}" "EstimatedSize" $0
 SectionEnd
 !endif
 
 Section "Lối tắt trên Desktop" SecDesktop
-  CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\voice-tts.ico"
+  CreateShortcut "$DESKTOP\${NAME}.lnk" "${LAUNCH}" '${LAUNCH_ARGS}' "$INSTDIR\voice-tts.ico"
 SectionEnd
 
 Section "Uninstall"
   !insertmacro StopApp
   Delete "$SMPROGRAMS\${NAME}.lnk"
   Delete "$DESKTOP\${NAME}.lnk"
-  ; Only what the installer put there. The model lives inside _internal; the
-  ; HuggingFace cache and anything the user saved are elsewhere and stay.
-  RMDir /r "$INSTDIR\_internal"
+  ; Only what the installer put there. The HuggingFace cache and anything the
+  ; user saved are elsewhere and stay.
+!if "${VARIANT}" == "cpu"
+  RMDir /r "$INSTDIR\_internal"  ; the model is in here
   Delete "$INSTDIR\${EXE}"
+!else
+  RMDir /r "$INSTDIR\python"     ; torch and every package pip put in
+  RMDir /r "$INSTDIR\app"
+  Delete "$INSTDIR\pip-install.log"
+!endif
   Delete "$INSTDIR\voice-tts.ico"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
