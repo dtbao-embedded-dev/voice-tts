@@ -60,6 +60,12 @@ if (BASE_DIR / "hf").is_dir():
 # gets real files (no symlink rights), so nothing changes there.
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS", "1")
 
+# Cloning a voice runs librosa, whose numba functions cache beside their package.
+# In a Program Files install that is read-only, and on Windows numba's probe file
+# there retries up to TMP_MAX (2**31) times: the clone, and every reading queued
+# behind it, hangs. The data dir is always writable. Must precede numba's import.
+os.environ.setdefault("NUMBA_CACHE_DIR", str(lexicon.data_dir() / "numba-cache"))
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):

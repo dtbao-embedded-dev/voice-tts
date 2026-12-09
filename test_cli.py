@@ -1304,6 +1304,36 @@ class StreamedEngine(StubEngine):
         yield from super().infer_stream(text, voice, max_chars)
 
 
+def check_numba_cache(tmp: Path) -> None:
+    """numba (under librosa, which cloning a voice runs) caches into the data dir.
+
+    Left alone it writes beside its package; in a Program Files install that is
+    read-only, and on Windows the probe it makes there retries ~2**31 times, so
+    the clone - and every reading queued behind it - hangs.
+    """
+    def run(code: str, value: str | None) -> subprocess.CompletedProcess:
+        env = {k: v for k, v in os.environ.items() if k != "NUMBA_CACHE_DIR"}
+        env["VOICE_TTS_DATA"] = str(tmp / "data")
+        if value is not None:
+            env["NUMBA_CACHE_DIR"] = value
+        out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env,
+                             capture_output=True, text=True, timeout=180)
+        assert out.returncode == 0, out.stderr
+        return out
+
+    show = "import app, os; print(os.environ['NUMBA_CACHE_DIR'])"
+    assert run(show, None).stdout.split()[-1] == str(tmp / "data" / "numba-cache")
+    assert run(show, str(tmp / "mine")).stdout.split()[-1] == str(tmp / "mine"), \
+        "a NUMBA_CACHE_DIR already set must win"
+
+    try:
+        import librosa  # noqa: F401
+    except ImportError:
+        return  # no librosa here: nothing to cache
+    run("import app, librosa.effects", None)
+    assert (tmp / "data" / "numba-cache").is_dir(), "librosa's numba cache did not land in the data dir"
+
+
 def check_engine_device(base: str) -> None:
     """VOICE_TTS_DEVICE picks where the engine runs, /api/status says where it does.
 
@@ -1646,6 +1676,7 @@ def run_checks() -> int:
         check_turns(base)
         check_reading_log(base)
         check_idle_unload(base)
+        check_numba_cache(Path(tmp))
         check_engine_device(base)
         check_cuda_alone(base)
         check_encode(base, Path(tmp))

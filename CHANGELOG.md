@@ -40,6 +40,14 @@ the release before it builds.
   runs alone in its turn: it may capture a CUDA graph, which a stream running
   beside it would break - along with every later stream, until a restart.
 
+### Fixed
+
+- Cloning a voice no longer hangs an app installed in Program Files, along with
+  every reading queued behind it. librosa's numba cache now goes to
+  `numba-cache` in the data dir (`NUMBA_CACHE_DIR` set beforehand still wins),
+  instead of the read-only package folder, where on Windows numba retried its
+  probe file about two billion times.
+
 ## [0.11.0] - 2026-10-19
 
 ### Added
