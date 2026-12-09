@@ -8,6 +8,8 @@ the release before it builds.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-09
+
 ### Changed
 
 - The Windows installer is now `VoiceTTS-cpu-<version>-setup.exe`, beside the new
