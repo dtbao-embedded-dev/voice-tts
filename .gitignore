@@ -2,12 +2,14 @@
 __pycache__/
 *.py[cod]
 .venv/
+.venv-*/
 venv/
 *.egg-info/
 
 # Build output
 build/
 dist/
+.build-cache/
 *.spec
 
 # App runtime artifacts

@@ -8,6 +8,38 @@ the release before it builds.
 
 ## [Unreleased]
 
+### Changed
+
+- The Windows installer is now `VoiceTTS-cpu-<version>-setup.exe`, beside the new
+  NVIDIA one; it installs and updates exactly as before.
+
+### Added
+
+- `tool-build.py --variant nvidia` sets up `.venv-nvidia` with torch 2.8.0+cu128
+  (`requirements-nvidia.txt`), where the engine runs on an NVIDIA GPU, RTX 50xx
+  included. Measured on an RTX 5060 Ti against an i5-14600K: a whole 82 s reading
+  in 1.2 s instead of 25 s, eight streams at once each at about 3x real time, first
+  audio in 0.06 s instead of 0.23 s; one stream alone runs about as fast as on that
+  CPU (RTF 0.30 against 0.38). Cloned voices move between the CPU and GPU engines
+  as they are. Details in `docs/gpu.md`.
+- `tool-build.py --variant amd` sets up `.venv-amd` with onnxruntime-directml,
+  where the ONNX engine's backbone runs on DirectML (any DirectX 12 GPU). On an
+  RTX 5060 Ti that is a few percent faster than the CPU; the whole engine on
+  DirectML was five times slower, so its acoustic decoder stays on the CPU. Not
+  shipped as an installer; untested on an AMD card.
+- An NVIDIA installer, `VoiceTTS-nvidia-<version>-setup.exe` (11 MB): it installs
+  a Python of its own into `C:\Program Files\Voice TTS NVIDIA` and fetches torch
+  cu128 with pip during the install (about 3.3 GB, internet needed; 5.3 GB on
+  disk). It and the CPU installer replace each other.
+- `VOICE_TTS_DEVICE=auto|cpu|cuda|dml` picks where the engine runs; `auto` takes
+  CUDA, then DirectML, then the CPU, and a named device that is missing fails the
+  load with the reason in `/api/status`. `/api/status` gains `"device"`, and
+  `voice-tts status` prints it (`ready (cuda)`). On CUDA up to 8 readings run at
+  once by default, the first stream's graph is captured during the load, the idle
+  drop hands the VRAM back, and a file reading (or one of three words or fewer)
+  runs alone in its turn: it may capture a CUDA graph, which a stream running
+  beside it would break - along with every later stream, until a restart.
+
 ## [0.11.0] - 2026-10-19
 
 ### Added

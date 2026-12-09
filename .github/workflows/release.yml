@@ -1,5 +1,8 @@
-# Release builds, model inside, each smoke-tested offline before it ships:
-# a Windows installer (NSIS, all users, Program Files) and a one-file Linux server.
+# Release builds, each smoke-tested before it ships: two Windows installers (NSIS,
+# all users, Program Files) - cpu with the model inside, gpu-nvidia online (it
+# pip-installs torch cu128 at install time) - and a one-file Linux server.
+# The runners have no GPU, so the nvidia build is smoked on its CPU fallback; its
+# CUDA path is checked on a machine with one (--smoke-installer --device cuda).
 #
 #   git tag v0.5.0 && git push origin v0.5.0   # build, test, publish a GitHub Release
 #                                              # (notes: that version's CHANGELOG.md section)
@@ -22,10 +25,15 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            flags: ""
+            flags: --variant cpu
             exe: dist/VoiceTTS/VoiceTTS.exe
-            ship: dist/VoiceTTS-*-setup.exe
-            asset: VoiceTTS-windows-x64-setup.exe
+            ship: dist/VoiceTTS-cpu-*-setup.exe
+            asset: VoiceTTS-cpu-windows-x64-setup.exe
+          - os: windows-latest
+            flags: --variant nvidia
+            exe: ""  # nothing frozen: the installer brings a Python and runs pip
+            ship: dist/VoiceTTS-nvidia-*-setup.exe
+            asset: VoiceTTS-gpu-nvidia-windows-x64-setup.exe
           - os: ubuntu-latest
             flags: --server-only
             exe: dist/voice-tts
@@ -61,11 +69,16 @@ jobs:
           path: ~/.cache/huggingface/hub
           key: hf-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
 
+      - name: Pillow for the nvidia launcher's icon
+        if: contains(matrix.flags, 'nvidia')
+        run: python -m pip install Pillow
+
       - name: Build
         run: python docs/scripts/tool-build.py --package ${{ matrix.flags }}
 
       - name: Smoke-test the build offline
-        run: python docs/scripts/tool-build.py --smoke ${{ matrix.exe }}
+        if: matrix.exe != ''
+        run: python docs/scripts/tool-build.py --smoke ${{ matrix.exe }} --device cpu
 
       - name: NSIS
         if: runner.os == 'Windows'
@@ -78,12 +91,12 @@ jobs:
 
       - name: Installer
         if: runner.os == 'Windows'
-        run: python docs/scripts/tool-build.py --installer
+        run: python docs/scripts/tool-build.py --installer ${{ matrix.flags }}
 
       - name: Install, smoke-test and uninstall the installer
         if: runner.os == 'Windows'
         shell: bash
-        run: python docs/scripts/tool-build.py --smoke-installer dist/VoiceTTS-*-setup.exe
+        run: python docs/scripts/tool-build.py --smoke-installer ${{ matrix.ship }} --device cpu
 
       - name: Name the file for the release
         shell: bash

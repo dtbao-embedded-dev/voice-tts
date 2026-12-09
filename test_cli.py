@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import urllib.error
 import urllib.request
 import wave
@@ -436,6 +437,76 @@ def check_turns(base: str) -> None:
         app._engine = stub
     print(f"turns: at most {app.MAX_STREAMS} at once (VOICE_TTS_MAX_STREAMS, 2 unless set), "
           "the rest in arrival order, a hang-up hands the turn on")
+
+
+class GraphEngine(SlowEngine):
+    """SlowEngine whose ``infer`` records what else ran beside it: on CUDA a
+    whole reading may capture a graph, and nothing may run on the GPU meanwhile."""
+
+    def __init__(self) -> None:
+        super().__init__(chunks=6, delay=0.05)
+        self.beside_infer = []
+
+    def infer(self, text, voice=None, max_chars=256):
+        with self.lock:
+            self.beside_infer.append(self.active)
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+            self.started.append(text)
+        try:
+            time.sleep(0.2)
+            return np.zeros(WORD, dtype=np.float32)
+        finally:
+            with self.lock:
+                self.active -= 1
+
+
+def check_cuda_alone(base: str) -> None:
+    """On CUDA a reading taken in one call (a file, or three words or fewer) runs
+    alone: vieneu may capture a CUDA graph for it, and a stream's kernels on
+    another thread during a capture break both - and kill the stream scheduler
+    for good. It still waits its turn in arrival order, so it starves nobody."""
+    stub, device = app._engine, app._device
+    engine = app._engine = GraphEngine()
+    app._device = "cuda"
+    try:
+        order = [("s1", {"text": "một hai ba bốn năm", "format": "f32"}),
+                 ("s2", {"text": "sáu bảy tám chín mười", "format": "f32"}),
+                 ("w1", {"text": "cả bài một lần", "format": "wav"}),
+                 ("s3", {"text": "mười một mười hai mười ba", "format": "f32"}),
+                 ("w2", {"text": "chào", "format": "f32"})]  # short: infer() too
+        results = {}
+
+        def read(name, body):
+            results[name] = post(base, body)[0]
+
+        threads = []
+        for name, body in order:
+            threads.append(threading.Thread(target=read, args=(name, body)))
+            threads[-1].start()
+            time.sleep(0.03)
+        for thread in threads:
+            thread.join(10)
+        assert results == dict.fromkeys(results, 200) and len(results) == 5, results
+        assert engine.beside_infer == [0, 0], f"infer ran beside {engine.beside_infer} readings"
+        texts = [body["text"] for _, body in order]
+        assert engine.started == texts, f"served out of order: {engine.started}"
+
+        # On the CPU the same mix shares the turns as before.
+        engine.started.clear()
+        engine.beside_infer.clear()
+        app._device = "cpu"
+        threads = [threading.Thread(target=read, args=(name, body)) for name, body in order[:3]]
+        for thread in threads:
+            thread.start()
+            time.sleep(0.03)
+        for thread in threads:
+            thread.join(10)
+        assert engine.beside_infer == [app._turns.slots - 1], engine.beside_infer
+    finally:
+        app._engine, app._device = stub, device
+    print("cuda alone: a one-call reading runs alone on CUDA, in arrival order; "
+          "the CPU still shares")
 
 
 def check_idle_unload(base: str) -> None:
@@ -1204,7 +1275,9 @@ def check_engine_threads() -> None:
     fake = types.ModuleType("vieneu")
     fake.Vieneu = lambda **kwargs: made.update(kwargs) or StubEngine()
     saved_module, saved_engine, saved_threads = sys.modules.get("vieneu"), app._engine, app.ENGINE_THREADS
+    saved_device, saved_picked = app.ENGINE_DEVICE, app._device
     sys.modules["vieneu"], app._engine, app.ENGINE_THREADS = fake, None, 6
+    app.ENGINE_DEVICE = "cpu"
     try:
         app.engine()
     finally:
@@ -1213,8 +1286,189 @@ def check_engine_threads() -> None:
         else:
             sys.modules["vieneu"] = saved_module
         app._engine, app.ENGINE_THREADS = saved_engine, saved_threads
-    assert made == {"precision": app.MODEL_PRECISION, "threads": 6}, made
+        app.ENGINE_DEVICE, app._device = saved_device, saved_picked
+    assert made == {"device": "cpu", "precision": app.MODEL_PRECISION, "threads": 6}, made
     print("engine threads: VOICE_TTS_THREADS reaches the engine, unset leaves it at 0")
+
+
+class StreamedEngine(StubEngine):
+    """The stub as the CUDA engine looks to the app: a stream scheduler to close."""
+
+    def __init__(self) -> None:
+        self.warmed = []
+        self._stream_sched = types.SimpleNamespace(closed=False)
+        self._stream_sched.close = lambda: setattr(self._stream_sched, "closed", True)
+
+    def infer_stream(self, text, voice=None, max_chars=256):
+        self.warmed.append(text)
+        yield from super().infer_stream(text, voice, max_chars)
+
+
+def check_engine_device(base: str) -> None:
+    """VOICE_TTS_DEVICE picks where the engine runs, /api/status says where it does.
+
+    auto takes CUDA when torch sees a GPU, else DirectML when onnxruntime has it,
+    else the CPU; naming a device that is not there fails the load instead of
+    quietly running somewhere else.
+    """
+    def device_with(value: str | None) -> str:
+        env = {k: v for k, v in os.environ.items() if k != "VOICE_TTS_DEVICE"}
+        if value is not None:
+            env["VOICE_TTS_DEVICE"] = value
+        out = subprocess.run([sys.executable, "-c", "import app; print(app.ENGINE_DEVICE)"],
+                             cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
+        assert out.returncode == 0, out.stderr
+        return out.stdout.split()[-1]
+
+    assert device_with(None) == "auto", "unset must pick the device by itself"
+    assert device_with(" CUDA ") == "cuda"
+
+    saved = (app._cuda_missing, app._dml_missing, app.ENGINE_DEVICE, app._engine,
+             app._engine_error, app._engine_loaded_once, app._device, app._turns.slots,
+             app._STREAMS_SET, app.IDLE_UNLOAD, app._engine_used)
+    saved_modules = {name: sys.modules.get(name) for name in ("vieneu", "onnxruntime", "torch")}
+
+    def available(cuda: bool, dml: bool) -> None:
+        app._cuda_missing = lambda: None if cuda else "torch is not installed"
+        app._dml_missing = lambda: None if dml else "no onnxruntime-directml here"
+
+    # A stand-in onnxruntime records each session opened; a stand-in vieneu opens
+    # one on the CPU provider alone, as vieneu's ONNX engine does.
+    class SessionOptions:
+        enable_mem_pattern = True
+        execution_mode = "parallel"
+        intra_op_num_threads = inter_op_num_threads = 0
+        graph_optimization_level = "all"
+
+    opened, made = [], []
+    ort = types.ModuleType("onnxruntime")
+    ort.SessionOptions = SessionOptions
+    ort.ExecutionMode = types.SimpleNamespace(ORT_SEQUENTIAL="sequential")
+    ort.InferenceSession = plain = \
+        lambda path, so=None, providers=None: opened.append((providers, so))
+
+    def make(**kwargs):
+        made.append(kwargs)
+        if kwargs.get("device") == "cuda":
+            return StreamedEngine()
+        import onnxruntime
+
+        shared = onnxruntime.SessionOptions()  # vieneu opens every session with one
+        for graph in ("vieneu_decode_step.onnx", "vieneu_acoustic_cached.onnx"):
+            onnxruntime.InferenceSession(f"onnx_update/{graph}", shared,
+                                         providers=["CPUExecutionProvider"])
+        return StubEngine()
+
+    fake = types.ModuleType("vieneu")
+    fake.Vieneu = make
+    emptied = []
+    torch = types.ModuleType("torch")
+    torch.cuda = types.SimpleNamespace(empty_cache=lambda: emptied.append(1))
+    sys.modules.update(vieneu=fake, onnxruntime=ort, torch=torch)
+
+    def load(requested: str) -> object:
+        opened.clear()
+        made.clear()
+        app.ENGINE_DEVICE, app._engine, app._engine_error = requested, None, None
+        app._engine_loaded_once = False
+        return app.engine()
+
+    try:
+        available(cuda=True, dml=True)
+        assert app.pick_device("auto") == "cuda"
+        assert app.pick_device("cpu") == "cpu", "cpu must win over a GPU that is there"
+        assert app.pick_device("dml") == "dml"
+        available(cuda=False, dml=True)
+        assert app.pick_device("auto") == "dml"
+        available(cuda=False, dml=False)
+        assert app.pick_device("auto") == "cpu"
+        for requested, why in (("cuda", "torch is not installed"),
+                               ("dml", "no onnxruntime-directml here")):
+            try:
+                app.pick_device(requested)
+            except RuntimeError as exc:
+                assert f"VOICE_TTS_DEVICE={requested}" in str(exc) and why in str(exc), exc
+            else:
+                raise AssertionError(f"{requested} was picked with nothing to run it on")
+        try:
+            app.pick_device("tpu")
+        except ValueError as exc:
+            assert "VOICE_TTS_DEVICE" in str(exc), exc
+        else:
+            raise AssertionError("an unknown device was accepted")
+
+        # CUDA: the PyTorch engine, its scheduler sized to the default turns, and
+        # the first stream - the one that captures the CUDA graph - read during the load.
+        app._STREAMS_SET = None
+        available(cuda=True, dml=False)
+        tts = load("auto")
+        assert made == [{"device": "cuda", "max_streams": app.STREAMS_BY_DEVICE["cuda"]}], made
+        assert tts.warmed, "the load must read once on CUDA, so the first listener does not wait"
+        assert app._turns.slots == app.STREAMS_BY_DEVICE["cuda"], app._turns.slots
+        assert app.status() == {"state": "ready", "loaded": True, "device": "cuda"}, app.status()
+        app._device = "cuda"
+        code, stdout, err = run_cli("status", "--server", base)
+        assert code == 0 and stdout.decode().strip() == "ready (cuda)", (code, stdout, err)
+
+        # Dropping it closes the scheduler (its thread holds the engine) and hands
+        # the VRAM back.
+        app.IDLE_UNLOAD, app._engine_used = 0.01, 0.0
+        time.sleep(0.05)
+        assert app.unload_if_idle() or app._engine is None, "an idle CUDA engine was kept"
+        assert tts._stream_sched.closed, "the stream scheduler was left running"
+        assert emptied, "the CUDA cache was not emptied"
+        app.IDLE_UNLOAD = saved[9]
+
+        # VOICE_TTS_MAX_STREAMS, when set, sizes both the turns and the scheduler.
+        app._STREAMS_SET = "3"
+        load("cuda")
+        assert made[0]["max_streams"] == 3 and app._turns.slots == 3, (made, app._turns.slots)
+        app._STREAMS_SET = None
+
+        # DirectML: the ONNX engine, its backbone moved onto DirectML for the load.
+        # The acoustic decoder stays on the CPU: on DirectML it made a reading 5x
+        # slower than the CPU alone.
+        available(cuda=False, dml=True)
+        load("auto")
+        assert made == [{"device": "cpu", "precision": app.MODEL_PRECISION,
+                         "threads": app.ENGINE_THREADS}], made
+        [(backbone, so), (acoustic, so_ac)] = opened
+        assert backbone == ["DmlExecutionProvider", "CPUExecutionProvider"], backbone
+        assert so.enable_mem_pattern is False and so.execution_mode == "sequential", vars(so)
+        assert acoustic == ["CPUExecutionProvider"] and so_ac.enable_mem_pattern is True, acoustic
+        assert ort.InferenceSession is plain, "the session constructor must be put back"
+        assert app._turns.slots == app.STREAMS_BY_DEVICE["dml"]
+        assert app.status()["device"] == "dml", app.status()
+
+        # CPU: the sessions stay on the CPU provider.
+        available(cuda=True, dml=True)
+        load("cpu")
+        assert [p for p, _ in opened] == [["CPUExecutionProvider"]] * 2, opened
+        assert all(so.enable_mem_pattern is True for _, so in opened)
+        assert app.status()["device"] == "cpu"
+
+        # A device that is not there: the load fails and /api/status says why.
+        available(cuda=False, dml=False)
+        try:
+            load("cuda")
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("cuda loaded with no CUDA")
+        state = app.status()
+        assert state["state"] == "error" and "VOICE_TTS_DEVICE=cuda" in state["detail"], state
+        assert not made, "the engine was built anyway"
+    finally:
+        (app._cuda_missing, app._dml_missing, app.ENGINE_DEVICE, app._engine,
+         app._engine_error, app._engine_loaded_once, app._device, app._turns.slots,
+         app._STREAMS_SET, app.IDLE_UNLOAD, app._engine_used) = saved
+        for name, module in saved_modules.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
+    print("engine device: auto takes cuda > dml > cpu, a missing one fails the load, "
+          "status names it, turns follow it, CUDA drops close the scheduler and the cache")
 
 
 def check_model_precision() -> None:
@@ -1233,6 +1487,104 @@ def check_model_precision() -> None:
     assert tool_build.ONNX_SUBFOLDER == want, \
         f"tool-build.py ships {tool_build.ONNX_SUBFOLDER}, app loads {want}"
     print(f"model: {app.MODEL_PRECISION} ONNX graphs ({want}) in the app and the build")
+
+
+def load_tool_build():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("tool_build", ROOT / "docs/scripts/tool-build.py")
+    tool_build = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool_build)
+    return tool_build
+
+
+def check_build_variants() -> None:
+    """Each build variant has its own venv and a requirements chain that exists.
+
+    The cpu variant must stay exactly the venv and files the build always used,
+    so a plain `tool-build.py` run is unchanged.
+    """
+    tool_build = load_tool_build()
+    assert tool_build.VARIANT == "cpu", tool_build.VARIANT
+    assert tool_build.VENV == ROOT / ".venv", tool_build.VENV
+    assert tool_build.REQS == ROOT / "requirements-desktop.txt", tool_build.REQS
+    for name in tool_build.VARIANTS:
+        tool_build.use_variant(name)
+        assert all(f.is_file() for f in tool_build.REQ_FILES), (name, tool_build.REQ_FILES)
+        # Every later file pulls in the one before it, so installing the last is enough.
+        for earlier, later in zip(tool_build.REQ_FILES, tool_build.REQ_FILES[1:]):
+            assert f"-r {earlier.name}" in later.read_text(encoding="utf-8"), (later, earlier)
+        assert tool_build.MODEL_STAGE.parent == tool_build.VENV, name
+    venvs = {tool_build.VARIANTS[n][0] for n in tool_build.VARIANTS}
+    assert len(venvs) == len(tool_build.VARIANTS), f"two variants share a venv: {venvs}"
+    tool_build.use_variant("nvidia")
+    nvidia = (ROOT / "requirements-nvidia.txt").read_text(encoding="utf-8")
+    assert "download.pytorch.org/whl/cu128" in nvidia and "torch==2.8.0" in nvidia, \
+        "the nvidia build must take torch's CUDA wheels, or it silently runs on the CPU"
+    assert tool_build.model_parts()[0] == "update", tool_build.model_parts()
+    # The bundled build ships the ONNX graphs only, even when the cache also
+    # holds the CUDA engine's weights (the subfolder model_parts names for it).
+    assert tool_build.model_parts()[0] in tool_build.STAGE_SKIP, tool_build.STAGE_SKIP
+    assert tool_build.ONNX_SUBFOLDER not in tool_build.STAGE_SKIP
+    # The amd venv swaps onnxruntime for the DirectML build that file pins.
+    assert tool_build.directml_pin().startswith("onnxruntime-directml=="), tool_build.directml_pin()
+    tool_build.use_variant("cpu")
+    assert tool_build.model_parts()[0] == tool_build.ONNX_SUBFOLDER
+    print(f"build variants: {', '.join(tool_build.VARIANTS)} each on its own venv, "
+          "cpu unchanged, nvidia on torch cu128")
+
+
+def check_installer_variants() -> None:
+    """Each installer names its variant, and the two installers are told apart
+    everywhere Windows keeps them: folder, Settings > Apps entry, Start Menu.
+    Each removes the other, since they share the ports and the one-app rule."""
+    tool_build = load_tool_build()
+    assert tool_build.setup_name("cpu", "1.2.3") == "VoiceTTS-cpu-1.2.3-setup.exe"
+    assert tool_build.setup_name("nvidia", "1.2.3") == "VoiceTTS-nvidia-1.2.3-setup.exe"
+    nsi = (ROOT / "docs/scripts/voice-tts.nsi").read_text(encoding="utf-8")
+    keys = re.findall(r'!define UNINST_KEY "\$\{UNINST_ROOT\}\\(\S+)"', nsi)
+    others = re.findall(r'!define OTHER_KEY "\$\{UNINST_ROOT\}\\(\S+)"', nsi)
+    names = re.findall(r'!define NAME "([^"]+)"', nsi)
+    assert keys == ["VoiceTTS", "VoiceTTS-NVIDIA"], keys
+    assert others == keys[::-1], f"each variant must remove the other: {others}"
+    assert len(set(names)) == 2 and "Voice TTS" in names, names
+    # The cpu variant keeps the key and name 0.11 installed under, so it updates
+    # an existing install in place instead of sitting beside it.
+    assert '!if "${VARIANT}" == "cpu"\n  !define NAME "Voice TTS"' in nsi
+    assert nsi.count("!insertmacro RemoveOtherVariant") == 2, "both variants remove the other"
+
+    # The nvidia build: an embeddable Python that finds the app through its ._pth
+    # (it adds no script folder of its own) and turns site-packages on for pip.
+    pth = tool_build.pth_lines()
+    assert "..\\app" in pth and "import site" in pth and "Lib\\site-packages" in pth, pth
+    url, sha = tool_build.EMBED_PYTHON
+    assert url.endswith("-embed-amd64.zip") and re.fullmatch(r"[0-9a-f]{64}", sha), (url, sha)
+    assert "3.12." in url, "the venvs and every wheel the app needs are cp312"
+    # It installs the nvidia requirements with pip at install time, fails loudly
+    # without them, and drops torch's link libraries the app never loads.
+    assert "requirements-nvidia.txt" in nsi and "${PIPWHL}\\pip\" install" in nsi
+    assert re.search(r"\$\{If\} \$0 != 0\s+MessageBox MB_ICONSTOP[^\n]*\n\s+Abort", nsi)
+    assert "torch\\lib\\*.lib" in nsi
+    # The release builds both installers, and ships what --installer wrote for each.
+    import fnmatch
+
+    import yaml
+
+    workflow = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]["build"]["strategy"]["matrix"]["include"]
+    assets = [j["asset"] for j in jobs]
+    assert assets == ["VoiceTTS-cpu-windows-x64-setup.exe",
+                      "VoiceTTS-gpu-nvidia-windows-x64-setup.exe", "voice-tts-linux-x86_64"], assets
+    for job in jobs[:2]:
+        variant = job["flags"].split("--variant ")[1]
+        made = "dist/" + tool_build.setup_name(variant, "0.11.0")
+        assert fnmatch.fnmatch(made, job["ship"]), f"{job['ship']} does not match {made}"
+    steps = " ".join(s.get("run", "") for s in workflow["jobs"]["build"]["steps"])
+    assert "--installer ${{ matrix.flags }}" in steps, "the installer step must build the variant"
+    assert steps.count("--device cpu") == 2, "both smokes must insist on the device they get"
+    print("installer variants: cpu and nvidia apart in folder, Apps entry and Start Menu, "
+          "each removes the other; nvidia brings its Python and pip-installs torch; "
+          "the release builds and ships both")
 
 
 def check_release_notes() -> None:
@@ -1276,6 +1628,8 @@ def run_checks() -> int:
     check_terms()
     check_engine_threads()
     check_model_precision()
+    check_build_variants()
+    check_installer_variants()
     check_release_notes()
     check_tray()
     check_gui_port()
@@ -1292,6 +1646,8 @@ def run_checks() -> int:
         check_turns(base)
         check_reading_log(base)
         check_idle_unload(base)
+        check_engine_device(base)
+        check_cuda_alone(base)
         check_encode(base, Path(tmp))
         check_lexicon(base, Path(tmp))
         check_lexicon_user(base, Path(tmp))

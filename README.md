@@ -30,7 +30,7 @@ Desktop app that reads mixed Vietnamese/English text aloud, powered by
 
 | You want | Get it with | Then |
 | --- | --- | --- |
-| The app on a Windows PC | [Releases](https://github.com/dtbao-embedded-dev/voice-tts/releases): `VoiceTTS-windows-x64-setup.exe`, or `python docs/scripts/tool-install.py` | open *Voice TTS*, type, press **Đọc** |
+| The app on a Windows PC | [Releases](https://github.com/dtbao-embedded-dev/voice-tts/releases): `VoiceTTS-cpu-windows-x64-setup.exe` (`VoiceTTS-gpu-nvidia-windows-x64-setup.exe` with an NVIDIA card), or `python docs/scripts/tool-install.py` | open *Voice TTS*, type, press **Đọc** |
 | A server for the whole LAN | the release binary under systemd ([Linux (binary + systemd)](#linux-binary--systemd)), or Docker: `python docs/scripts/tool-install.py --remote user@linux-host` | open `http://<host>:8760/?token=<token>` |
 | Text to audio from a script | `voice-tts speak ... -o out.wav` | see [Command line](#command-line) |
 | A Linux binary, no Docker | Releases: `voice-tts-linux-x86_64` | `./voice-tts-linux-x86_64 serve --host 0.0.0.0`; as a service, see [Linux (binary + systemd)](#linux-binary--systemd) |
@@ -164,8 +164,15 @@ done, so later runs start in seconds.
 | `python docs/scripts/tool-build.py` | set up if needed, then launch the app |
 | `python docs/scripts/tool-build.py --check` | run the smoke test |
 | `python docs/scripts/tool-build.py --package` | build `dist/VoiceTTS/`, model included |
-| `python docs/scripts/tool-build.py --installer` | wrap it in `dist/VoiceTTS-<version>-setup.exe` (needs NSIS) |
+| `python docs/scripts/tool-build.py --installer` | wrap it in `dist/VoiceTTS-cpu-<version>-setup.exe` (needs NSIS) |
 | `python docs/scripts/tool-build.py --setup` | prepare the environment and stop |
+| `python docs/scripts/tool-build.py --variant nvidia` | the same on `.venv-nvidia`: torch cu128, engine on the NVIDIA GPU |
+
+`--variant` picks the engine build and its own venv: `cpu` (the default, `.venv`),
+`nvidia` (`.venv-nvidia`, `requirements-nvidia.txt`, about 3 GB more) or `amd`
+(`.venv-amd`, DirectML; for trying out, no installer). It goes with any of the
+commands above; [docs/gpu.md](docs/gpu.md) has what each build needs and how fast
+it runs.
 
 Running `app.py` directly works too:
 
@@ -204,6 +211,27 @@ is a windowed build with no console, so it is for the window and `serve --tray` 
 The two live side by side: this one in `%LOCALAPPDATA%\Programs\VoiceTTS` with a
 shortcut for this user, the installer's in `C:\Program Files\Voice TTS` with one for
 every user, so the Start Menu lists *Voice TTS* twice while both are installed.
+
+### Windows with an NVIDIA GPU
+
+```
+python docs/scripts/tool-build.py --package --variant nvidia   # dist/VoiceTTS-nvidia
+python docs/scripts/tool-build.py --installer --variant nvidia # dist/VoiceTTS-nvidia-<version>-setup.exe
+```
+
+The nvidia installer is small (11 MB) because it carries no model and no torch: it
+installs a Python 3.12 of its own into `C:\Program Files\Voice TTS NVIDIA` and has
+pip fetch torch 2.8.0+cu128 and the rest there - about 3.3 GB, so it needs the
+internet and a few minutes, and the folder ends up near 5.3 GB (torch's 2.6 GB of
+link libraries are deleted afterwards; the app never loads them). The model comes
+into the user's HuggingFace cache on the first start, as from a source checkout.
+Without a usable NVIDIA GPU the installer says so and the app runs on the CPU.
+The Start Menu entry is *Voice TTS NVIDIA*, run by that Python's `pythonw.exe`
+under the name `VoiceTTS.exe`.
+
+The cpu and nvidia installers replace each other: they share the window's port,
+the API port and the one-app-per-user rule, so installing one uninstalls the other.
+A `tool-install.py` install is separate from both and stays.
 
 ### Linux (binary + systemd)
 
@@ -360,6 +388,18 @@ time and streams stutter, so set `VOICE_TTS_MAX_STREAMS=1` there.
 `VOICE_TTS_MAX_STREAMS=<n>` in the environment (the systemd `.env`, or
 `compose.yaml`) lets `n` run at once.
 
+`VOICE_TTS_DEVICE` picks where the engine runs: `auto` (the default) takes an
+NVIDIA GPU when torch sees one (the nvidia build), else DirectML when onnxruntime
+has it, else the CPU; `cpu`, `cuda` or `dml` insists, and one that is not there
+fails the load - `/api/status` says why - instead of running somewhere slower.
+`/api/status` and `voice-tts status` name the device (`ready (cuda)`). On CUDA all
+streams share one batched graph, so the default is 8 readings at once, each still
+at about 3x real time on an RTX 5060 Ti (`docs/gpu.md`); `VOICE_TTS_MAX_STREAMS`
+sizes that graph too. A reading taken in one call there - a `wav`/`mp3`/`ogg` file,
+or three words or fewer - runs alone, waiting for the streams before it: it may
+capture a CUDA graph, which nothing else may touch the GPU during. It is quick (an
+82 s file in about 1 s), so the streams behind it barely notice.
+
 `VOICE_TTS_THREADS=<n>` sets the CPU threads one reading runs on; unset (or `0`) the
 engine takes about one per physical core, at most 8. More threads than performance
 cores only slow it: on an i5-14600K (6 P + 8 E cores) RTF was 0.341 with 2, 0.285
@@ -371,6 +411,8 @@ memory back (i5-14600K, fp32: 1.2 GB working set loaded, 0.14 GB dropped); the
 next reading loads it again, which takes about 7 s. `/api/status` stays `ready`
 meanwhile, with `"loaded": false`, and the voice list is still served.
 `VOICE_TTS_IDLE_UNLOAD=<seconds>` changes the wait; `0` keeps the model loaded.
+On CUDA the drop hands back the VRAM too (RTX 5060 Ti: the card went from 2.09 GB
+used to 1.32 GB); what stays is the CUDA context, until the process ends.
 
 Every reading logs three lines on stderr, whatever `--log-level` says - under
 systemd, `journalctl --user -u voice-tts -f` shows them:
@@ -392,7 +434,7 @@ listener left) or `error ... error=<exception>`. The text is not logged unless
 
 | Endpoint | Response |
 | --- | --- |
-| `GET /api/status` | `{"state": "loading" \| "ready" \| "error"}` while the model warms up; once ready, `"loaded": false` while the model is dropped for being idle |
+| `GET /api/status` | `{"state": "loading" \| "ready" \| "error"}` while the model warms up; once ready, `"device": "cpu" \| "cuda" \| "dml"` and `"loaded": false` while the model is dropped for being idle |
 | `GET /api/version` | `{"version": "0.11.0"}` - the version the server runs (`voice-tts --version` is the CLI's own) |
 | `GET /api/voices` | the 25 preset voices with region, gender and description, then the cloned ones (`"cloned": true`), the default voice, `sampleRate` and `maxChars` |
 | `POST /api/voices/clone?name=<name>&filename=<file>` | clones a voice from the body (an audio file, `application/octet-stream`, at most 20 MB, at least 3 s); `filename` lends only its extension. Answers the new voice entry; `400` for a taken name, a short or unreadable clip |
@@ -591,8 +633,9 @@ carries on without one: the window closes as before, `serve` keeps serving.
 
 ## Notes
 
-- **No GPU is required.** The default install is the torch-free ONNX build, and
-  streaming runs on the CPU engine either way. The model is
+- **No GPU is required.** The default install is the torch-free ONNX build on the
+  CPU; the nvidia build runs the same model through vieneu's PyTorch engine on
+  CUDA instead, streams included (`docs/gpu.md`). The model is
   [`pnnbao-ump/VieNeu-TTS-v3-Turbo`](https://huggingface.co/pnnbao-ump/VieNeu-TTS-v3-Turbo)
   through the `vieneu` SDK (`requirements.txt`), with its fp32 ONNX graphs
   (`onnx_update`, 475 MB) - the reference quality. The int8 set (`onnx_int8`,
@@ -727,14 +770,17 @@ notes are that section, with these files and `SHA256SUMS`:
 
 | File | What it is |
 | --- | --- |
-| `VoiceTTS-windows-x64-setup.exe` | the desktop app's installer (all users, `C:\Program Files`, asks for admin): window + tray + every subcommand, model inside |
+| `VoiceTTS-cpu-windows-x64-setup.exe` | the desktop app's installer (all users, `C:\Program Files`, asks for admin): window + tray + every subcommand, model inside |
+| `VoiceTTS-gpu-nvidia-windows-x64-setup.exe` | the same app on an NVIDIA GPU: 11 MB, fetches torch cu128 (~3.3 GB) with pip while it installs, model on first start |
 | `voice-tts-linux-x86_64` | console server + CLI (`serve`, `speak`, `voices`, `status`), model inside, no window |
 
 Each file is smoke-tested before it ships: `tool-build.py --smoke <file>` starts it
 as a server with `HF_HUB_OFFLINE=1`, waits for the bundled model and has it read a
-mixed sentence. The installer gets the same test after a silent install into a temp
+mixed sentence. The installers get the same test after a silent install into a temp
 folder (`--smoke-installer`, from an elevated terminal locally), and then must uninstall without leaving a file
-behind. *Run workflow* in the Actions tab does the build and the test
+behind. The runners have no GPU, so CI smokes the nvidia installer on its CPU
+fallback (`--device cpu`); its CUDA path is checked by hand on an NVIDIA machine
+with `--smoke-installer dist/VoiceTTS-nvidia-<version>-setup.exe --device cuda`. *Run workflow* in the Actions tab does the build and the test
 without publishing; the files stay as artifacts for 14 days. The Linux binary is
 built on `ubuntu-latest`, so it needs a glibc at least as new as that runner's;
 older distributions use the Docker image instead. A release redistributes the model
@@ -744,9 +790,13 @@ and its preset voices (Apache-2.0, see *Licence* under Notes).
 python docs/scripts/tool-build.py --package --server-only   # dist/voice-tts, locally
 python docs/scripts/tool-build.py --smoke dist/voice-tts
 python docs/scripts/tool-build.py --package && python docs/scripts/tool-build.py --installer
-python docs/scripts/tool-build.py --smoke-installer dist/VoiceTTS-0.6.0-setup.exe
+python docs/scripts/tool-build.py --smoke-installer dist/VoiceTTS-cpu-0.6.0-setup.exe --device cpu
 python docs/scripts/tool-build.py --release-notes 0.5.0     # the notes a v0.5.0 tag publishes
 ```
+
+`--device cpu|cuda|dml` makes `--smoke`/`--smoke-installer` run the engine there and
+fail unless `/api/status` reports it - a GPU build that quietly fell back to the
+CPU would otherwise pass.
 
 ## License
 
@@ -774,9 +824,12 @@ web/                      index.html, app.css, app.js, text.js (pure text helper
                           tray.html (tray menu) - no build step
 requirements.txt          server + CLI core (what Docker installs)
 requirements-desktop.txt  core + window + tray (what tool-build.py installs)
+requirements-nvidia.txt   desktop + torch cu128 (tool-build.py --variant nvidia)
+requirements-amd.txt      desktop + onnxruntime-directml (tool-build.py --variant amd)
 Dockerfile, compose.yaml  Linux server image, token from .env
 .github/workflows/        ci.yml (tests, both OSes), release.yml (installer + Linux binary)
 docs/verify-whisper.md    deferred verify mode: what it used, results, where the code is
+docs/gpu.md               the GPU builds: what each needs, measured against the CPU
 docs/scripts/tool-build.py  setup / run / check / package / installer
 docs/scripts/voice-tts.nsi  the NSIS installer script tool-build.py --installer runs
 docs/scripts/tool-install.py  install / uninstall: Windows venv, Linux Docker, --remote over ssh

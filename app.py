@@ -165,11 +165,136 @@ _engine_lock = threading.Lock()
 _engine_used = 0.0  # time.monotonic() of the last engine() call
 _engine_loaded_once = False
 
+# Where the engine runs. "auto" takes CUDA when torch sees an NVIDIA GPU (the
+# nvidia build), else DirectML when onnxruntime has it (the amd build), else the
+# CPU; "cpu", "cuda" or "dml" insists, and a device that is not there fails the
+# load - reported by /api/status - rather than quietly running somewhere slower.
+DEVICES = ("auto", "cpu", "cuda", "dml")
+ENGINE_DEVICE = os.environ.get("VOICE_TTS_DEVICE", "auto").strip().lower()
+_device: str | None = None  # where the engine last loaded runs
+
+
+def _cuda_missing() -> str | None:
+    """Why vieneu's PyTorch engine cannot run on CUDA here; None when it can."""
+    try:
+        import torch
+    except ImportError:
+        return "torch is not installed (the nvidia build brings it)"
+    except Exception as exc:  # a broken install fails to load its DLLs: OSError
+        return f"torch does not load ({type(exc).__name__}: {exc})"
+    if not torch.version.cuda:
+        return f"torch {torch.__version__} is a CPU-only build; install the cu128 one"
+    if not torch.cuda.is_available():
+        return "torch sees no CUDA device (no NVIDIA GPU, or its driver is too old)"
+    return None
+
+
+def _dml_missing() -> str | None:
+    """Why the ONNX engine cannot run on DirectML here; None when it can."""
+    import onnxruntime as ort
+
+    if "DmlExecutionProvider" not in ort.get_available_providers():
+        return "this onnxruntime has no DirectML (onnxruntime-directml replaces it)"
+    return None
+
+
+def pick_device(requested: str) -> str:
+    """``requested`` (one of ``DEVICES``) narrowed to where the engine will run."""
+    if requested not in DEVICES:
+        raise ValueError(f"VOICE_TTS_DEVICE={requested!r}: use one of {', '.join(DEVICES)}")
+    if requested == "cpu":
+        return "cpu"
+    if requested in ("auto", "cuda"):
+        why = _cuda_missing()
+        if why is None:
+            return "cuda"
+        if requested == "cuda":
+            raise RuntimeError(f"VOICE_TTS_DEVICE=cuda: {why}")
+    why = _dml_missing()
+    if why is None:
+        return "dml"
+    if requested == "dml":
+        raise RuntimeError(f"VOICE_TTS_DEVICE=dml: {why}")
+    return "cpu"
+
+
+# The engine's graphs that run on DirectML: the backbone. On an RTX 5060 Ti the
+# acoustic decoder there made a reading 5x slower than the CPU alone (RTF 1.64
+# against 0.30) - many tiny steps a frame, each paying DirectML's dispatch - while
+# the backbone alone on DirectML ran at 0.28. The codec gained nothing either way.
+DML_GRAPHS = ("vieneu_prefill.onnx", "vieneu_decode_step.onnx")
+
+
+@contextmanager
+def onnx_sessions_on(device: str):
+    """Open the backbone's ONNX sessions on ``device`` while the engine loads.
+
+    vieneu's ONNX engine opens its sessions on the CPU provider and takes no
+    provider of its own, so for "dml" the session constructor is swapped for the
+    length of the load: a ``DML_GRAPHS`` session asked for on the CPU gets
+    DirectML first, with the CPU behind it for any node DirectML cannot run.
+    The rest, and sessions opened later - the encoders a voice clone runs - stay
+    on the CPU. Only the engine opens sessions during the load, and it holds
+    ``_engine_lock`` while it does.
+    """
+    if device != "dml":
+        yield
+        return
+    import onnxruntime as ort
+
+    plain = ort.InferenceSession
+
+    def on_dml(path, sess_options=None, providers=None, **kwargs):
+        if providers == ["CPUExecutionProvider"] and Path(str(path)).name in DML_GRAPHS:
+            # vieneu passes one options object to every session: change a copy.
+            shared, sess_options = sess_options, ort.SessionOptions()
+            if shared is not None:
+                sess_options.intra_op_num_threads = shared.intra_op_num_threads
+                sess_options.inter_op_num_threads = shared.inter_op_num_threads
+                sess_options.graph_optimization_level = shared.graph_optimization_level
+            # DirectML supports neither memory patterns nor parallel execution,
+            # nor two Run calls at once on one session - the engine's own lock
+            # already keeps its calls one at a time.
+            sess_options.enable_mem_pattern = False
+            sess_options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+            providers = ["DmlExecutionProvider", "CPUExecutionProvider"]
+        return plain(path, sess_options, providers=providers, **kwargs)
+
+    ort.InferenceSession = on_dml
+    try:
+        yield
+    finally:
+        ort.InferenceSession = plain
+
 
 def _load_engine():
+    global _device
     from vieneu import Vieneu
 
-    return Vieneu(precision=MODEL_PRECISION, threads=ENGINE_THREADS)
+    device = pick_device(ENGINE_DEVICE)
+    slots = streams_for(device)
+    if device == "cuda":
+        # One CUDA graph serves every stream; it is sized to the turns, so a
+        # reading that gets a turn always finds a slot.
+        tts = Vieneu(device="cuda", max_streams=slots)
+        _capture_stream_graph(tts)
+    else:
+        # device="cpu" keeps vieneu on its ONNX engine even where torch is installed.
+        with onnx_sessions_on(device):
+            tts = Vieneu(device="cpu", precision=MODEL_PRECISION, threads=ENGINE_THREADS)
+    _device = device
+    _turns.resize(slots)
+    print(f"engine on {device}, {slots} readings at once", file=sys.stderr, flush=True)
+    return tts
+
+
+def _capture_stream_graph(tts) -> None:
+    """Read a word on CUDA now: the first stream captures the scheduler's graph,
+    which kept the first listener 2.4 s from their first audio on an RTX 5060 Ti
+    (0.06 s for the next one). A load is already a wait; this hides in it."""
+    voice = tts.resolve_voice_name(getattr(tts, "_default_voice", None))
+    for _ in tts.infer_stream("Xin chào.", voice=voice):
+        pass
 
 
 def engine():
@@ -203,27 +328,45 @@ class Turns:
     def __init__(self, slots: int) -> None:
         self.slots = slots
         self._busy = 0
+        self._alone = False  # an exclusive turn is running
         self._waiting: deque[object] = deque()
         self._cv = threading.Condition()
         self._idle_since = time.monotonic()
 
     @contextmanager
-    def turn(self):
+    def turn(self, exclusive: bool = False):
+        """Wait for a slot - or, ``exclusive``, for every turn before it to end -
+        and hold it for the block. Either kind waits behind those who came first."""
         me = object()
+
+        def ready() -> bool:
+            if self._waiting[0] is not me:
+                return False
+            return not self._busy if exclusive else not self._alone and self._busy < self.slots
+
         with self._cv:
             self._waiting.append(me)
-            self._cv.wait_for(lambda: self._waiting[0] is me and self._busy < self.slots)
+            self._cv.wait_for(ready)
             self._waiting.popleft()
             self._busy += 1
+            self._alone = exclusive
             self._cv.notify_all()  # with slots > 1, the next in line may fit too
         try:
             yield
         finally:
             with self._cv:
                 self._busy -= 1
+                if exclusive:
+                    self._alone = False
                 if not self._busy and not self._waiting:
                     self._idle_since = time.monotonic()
                 self._cv.notify_all()
+
+    def resize(self, slots: int) -> None:
+        """Let ``slots`` run at once from now on; a waiter that now fits starts."""
+        with self._cv:
+            self.slots = slots
+            self._cv.notify_all()
 
     def load(self) -> tuple[int, int]:
         """``(reading, waiting)`` right now."""
@@ -242,8 +385,19 @@ class Turns:
 # ~1.2 s of audio per second in total. Two at once lets a second listener start
 # without waiting; on a CPU as slow as that one both then fall behind real time,
 # so set VOICE_TTS_MAX_STREAMS=1 there to keep the one being heard ahead of it.
-MAX_STREAMS = max(1, int(os.environ.get("VOICE_TTS_MAX_STREAMS", "2")))
-_turns = Turns(MAX_STREAMS)
+# DirectML runs the same ONNX engine one call at a time, so the same holds there.
+# On CUDA every stream shares one batched graph: on an RTX 5060 Ti 8 at once each
+# ran at RTF 0.34 against 0.30 alone, 16 at 0.39 - and 16 slots cost a lone stream
+# 0.37, since the graph computes every slot each frame, busy or not.
+STREAMS_BY_DEVICE = {"cpu": 2, "dml": 2, "cuda": 8}
+_STREAMS_SET = os.environ.get("VOICE_TTS_MAX_STREAMS")
+MAX_STREAMS = max(1, int(_STREAMS_SET or STREAMS_BY_DEVICE["cpu"]))
+_turns = Turns(MAX_STREAMS)  # resized to the device's default once the engine loads
+
+
+def streams_for(device: str) -> int:
+    """Readings at once on ``device``: VOICE_TTS_MAX_STREAMS if set, else its default."""
+    return max(1, int(_STREAMS_SET)) if _STREAMS_SET else STREAMS_BY_DEVICE[device]
 
 # CPU threads one reading runs on. 0 leaves it to the engine: about one per physical
 # core, at most 8. Past the performance cores more threads only slow it: on an
@@ -276,8 +430,18 @@ def unload_if_idle() -> bool:
         idle = time.monotonic() - max(since, _engine_used)
         if idle < IDLE_UNLOAD:
             return False
-        _engine = None
+        dropped, _engine = _engine, None
+    # On CUDA the stream scheduler's worker thread holds the engine for good;
+    # stopped, it lets go, and the collected graph and weights go back to the
+    # driver once torch's cache is emptied.
+    if getattr(dropped, "_stream_sched", None) is not None:
+        dropped._stream_sched.close()  # no local name: it would keep the model alive
+    del dropped
     gc.collect()  # the ONNX sessions hand their memory back when collected
+    if _device == "cuda":
+        import torch
+
+        torch.cuda.empty_cache()
     print(f"model unloaded after {idle:.0f}s idle", file=sys.stderr, flush=True)
     return True
 
@@ -531,7 +695,10 @@ def status() -> dict:
     """``ready`` once the model has loaded; ``loaded`` is false while it is
     dropped for being idle - still ready, the next reading loads it again."""
     if _engine is not None or (_engine_loaded_once and _engine_error is None):
-        return {"state": "ready", "loaded": _engine is not None}
+        state = {"state": "ready", "loaded": _engine is not None}
+        if _device is not None:  # "cpu", "cuda" or "dml": where it runs, or will again
+            state["device"] = _device
+        return state
     if _engine_error is not None:
         return {"state": "error", "detail": _engine_error}
     return {"state": "loading"}
@@ -613,9 +780,16 @@ def synthesize(text: str, voice: str | None = None, speed: float = 1.0,
         raise ValueError(f"Không có giọng '{voice}'.")
 
     spoken = respell.special(text, lexicon.load_user()) if pronunciation == "special" else text
+    in_one_call = whole or len(spoken.split()) <= SHORT_WORDS
+    # On CUDA a one-call reading may capture a CUDA graph for its batch size, and
+    # a stream's kernels on the scheduler's thread meanwhile break the capture and
+    # kill the scheduler for good. So it runs alone; at RTF ~0.01 that is brief.
+    alone = in_one_call and _device == "cuda"
 
     def generate():
-        if whole or len(spoken.split()) <= SHORT_WORDS:
+        if alone:
+            _wait_streams_drained(tts)
+        if in_one_call:
             source = iter([tts.infer(spoken, voice=ref, max_chars=CHUNK_CHARS)])
         else:
             source = tts.infer_stream(spoken, voice=ref, max_chars=CHUNK_CHARS)
@@ -626,7 +800,7 @@ def synthesize(text: str, voice: str | None = None, speed: float = 1.0,
         # The turn is taken on the first chunk asked for, not here, so a
         # request that fails validation never queues; closing the generator
         # (the listener hung up) gives the turn back.
-        with _turns.turn():
+        with _turns.turn(exclusive=alone):
             yield from generate()
 
     def logged_chunks():
@@ -637,7 +811,7 @@ def synthesize(text: str, voice: str | None = None, speed: float = 1.0,
         log_reading(rid, f"queue {origin} ahead={reading + waiting} reading={reading} "
                          f"waiting={waiting}" + (f" text={text!r}" if LOG_TEXT else ""))
         arrived = time.monotonic()
-        with _turns.turn():
+        with _turns.turn(exclusive=alone):
             waited = time.monotonic() - arrived
             log_reading(rid, f"start waited={waited:.2f}s voice={resolved} speed={speed:.2f} "
                              f"pronunciation={pronunciation} chars={len(text)} "
@@ -677,6 +851,19 @@ def synthesize(text: str, voice: str | None = None, speed: float = 1.0,
                                  f"wall={time.monotonic() - arrived:.2f}s{detail}")
 
     return resolved, (logged_chunks() if origin else chunks())
+
+
+def _wait_streams_drained(tts, timeout: float = 5.0) -> None:
+    """Wait until the CUDA stream scheduler has no slot busy.
+
+    A listener who hangs up hands the turn back at once, but the scheduler only
+    notices the cancelled slot on its next frame; until then it is still
+    launching kernels. Past ``timeout`` the reading goes ahead regardless.
+    """
+    sched = getattr(tts, "_stream_sched", None)
+    deadline = time.monotonic() + timeout
+    while sched is not None and sched.n_active and time.monotonic() < deadline:
+        time.sleep(0.01)
 
 
 class ClosingStream(StreamingResponse):
