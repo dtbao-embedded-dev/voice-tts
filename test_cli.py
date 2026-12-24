@@ -1542,6 +1542,52 @@ def check_short_questions() -> None:
     print("short questions: they keep their question mark, statements are as before")
 
 
+def check_pause_tags() -> None:
+    """``[nghỉ 0.8s]`` is that much silence, whatever the speed; other brackets are text."""
+    import unicodedata
+
+    rate = app.SAMPLE_RATE
+    parts = app.split_pauses
+    assert parts("Một. [nghỉ 0.8s] Hai.") == ["Một.", 0.8, "Hai."], parts("Một. [nghỉ 0.8s] Hai.")
+    assert parts(unicodedata.normalize("NFD", "[nghỉ 2 giây]")) == [2.0]
+    for tag, seconds in (("[nghi 500ms]", 0.5), ("[PAUSE: 1,5s]", 1.5), ("[break=.3]", 0.3),
+                         ("[nghỉ]", 0.45), ("[ nghỉ 99s ]", 5.0), ("[nghỉ 1ms]", 0.05)):
+        assert parts(f"a {tag} b") == ["a", seconds, "b"], (tag, parts(f"a {tag} b"))
+    assert parts("Xin chào [nghỉ 1s], các bạn [nghỉ 1s]!") == ["Xin chào", 1.0, "các bạn", 1.0]
+    for text in ("Xem [1] và [2].", "[cười] Vui.", "[nghỉ ngơi]", "[pause/break]", "nghỉ 0.8s",
+                 "<en>press [pause] now</en>"):
+        assert parts(text) == [text], (text, parts(text))
+    spent = _seconds(lambda: parts("[nghỉ" + " " * 19_000))
+    assert spent < 1.5, f"{spent:.1f} s on a run of spaces"
+
+    stub = StubEngine()
+    app._engine, was = stub, app._engine
+    try:
+        for speed in (1.0, 2.0):
+            for whole in (False, True):
+                audio = np.concatenate(list(app.synthesize(
+                    "Một hai ba bốn năm. [nghỉ 0.8s] Sáu bảy tám chín mười.", None, speed,
+                    whole=whole)[1]))
+                loud = np.flatnonzero(np.abs(audio) > 0)
+                gap = int(np.diff(loud).max()) - 1
+                # The stub's tone may start or end on a zero of its own.
+                assert abs(gap - 0.8 * rate) <= (2 if speed == 1.0 else 600), (speed, whole, gap)
+        # The tag is taken out before the rules for special pronunciation see it.
+        list(app.synthesize("Đo 5V. [nghỉ 0.8s] Đo 5V nữa nhé bạn.", None, 1.0, "special")[1])
+        assert "0" not in stub.last_text and "nghỉ" not in stub.last_text, stub.last_text
+        alone = np.concatenate(list(app.synthesize("[nghỉ 2s]")[1]))
+        assert len(alone) == 2 * rate and not alone.any(), "a tag alone is not just silence"
+        try:
+            app.synthesize("a [nghỉ 5s] " * 200)
+        except ValueError as exc:
+            assert "nghỉ" in str(exc), exc
+        else:
+            raise AssertionError("a quarter of an hour of silence was accepted")
+    finally:
+        app._engine = was
+    print("pause tags: exact silence at any speed, other brackets stay text")
+
+
 def check_engine_threads() -> None:
     """VOICE_TTS_THREADS sets the engine's CPU threads; unset, the engine picks."""
     import types
@@ -1948,6 +1994,7 @@ def run_checks() -> int:
     check_hostile_text()
     check_presets()
     check_short_questions()
+    check_pause_tags()
     check_engine_threads()
     check_model_precision()
     check_build_variants()

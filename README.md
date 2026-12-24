@@ -693,6 +693,11 @@ carries on without one: the window closes as before, `serve` keeps serving.
     `VOUT` *vê ao*, `module` *mô đun*, `mass` *mát*, `VĐK` *vi điều khiển*...
 
   Anything inside `<en>...</en>` is left alone.
+- **A pause where you want one.** `[nghỉ 0.8s]` in the text adds 0.8 s of silence to
+  what the voice leaves there anyway, in the window, the CLI and the HTTP API. Also
+  `[nghi]`, `[pause]` or `[break]`, with `500ms`, `1 giây` or `0,8s`; without a number
+  it is 0.45 s. One pause is 0.05-5 s, all of them together at most 10 minutes, and the
+  reading speed does not change them. Other brackets, `[1]`, are text as before.
 - **Your own words.** *Từ điển* in the window, `voice-tts lexicon add` or
   `PUT /api/lexicon` add words on top of the built-ins, read in `special` only (`normal` stays the text as typed). They live in `lexicon.json` in the data dir: `$VOICE_TTS_DATA`,
   else `%APPDATA%\VoiceTTS` on Windows and `~/.local/share/voice-tts` on Linux;

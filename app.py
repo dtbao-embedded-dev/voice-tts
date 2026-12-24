@@ -22,6 +22,7 @@ import socket
 import sys
 import threading
 import time
+import unicodedata
 import wave
 from collections import deque
 from contextlib import asynccontextmanager, closing, contextmanager
@@ -824,6 +825,56 @@ CHUNK_CHARS = 120
 SHORT_WORDS = 3
 
 
+# A pause written in the text: [nghỉ 0.8s], [pause: 500ms], [nghỉ]. Whatever is inside
+# <en>...</en> is text. The spaces are bounded so that a long run of them stays cheap.
+# web/text.js has the same pattern (PAUSE).
+_PAUSE = re.compile(
+    r"<en>.*?</en>|(?P<tag>\[\s{0,4}(?:"
+    + "|".join(form for word in ("nghỉ", "nghi", "pause", "break")
+               for form in (word, unicodedata.normalize("NFD", word)))
+    + r")\s{0,4}[:=]?\s{0,4}(?:(?P<n>\d{1,6}(?:[.,]\d{1,6})?|[.,]\d{1,6})"
+      r"\s{0,4}(?P<unit>ms|gi(?:â|a\u0302)y|s)?)?\s{0,4}\])", re.IGNORECASE | re.DOTALL)
+PAUSE_DEFAULT = 0.45           # seconds, for a tag that names none
+PAUSE_MIN, PAUSE_MAX = 0.05, 5.0
+# All the pauses of one reading, in seconds: 20 000 characters of tags would
+# otherwise ask for hours of silence, held in memory when a whole file is made.
+PAUSE_TOTAL = 600.0
+
+
+def split_pauses(text: str) -> list[str | float]:
+    """The text cut at its pause tags.
+
+    :return: strings to read and, between them, the pauses in seconds (held within
+        ``PAUSE_MIN``-``PAUSE_MAX``). A string has something to say: punctuation left
+        alone between two tags is dropped. A text without a tag comes back whole.
+    """
+    parts: list[str | float] = []
+
+    def say(piece: str) -> None:
+        piece = piece.strip()
+        if parts:  # "một [nghỉ 1s], hai": the comma has nothing before it any more
+            piece = piece.lstrip(",.;:!?… ")
+        if any(c.isalnum() for c in piece):
+            parts.append(piece)
+
+    at = 0
+    for match in _PAUSE.finditer(text):
+        if not match["tag"]:
+            continue
+        say(text[at:match.start()])
+        seconds = PAUSE_DEFAULT
+        if match["n"]:
+            seconds = float(match["n"].replace(",", "."))
+            if (match["unit"] or "").lower() == "ms":
+                seconds /= 1000
+        parts.append(min(max(seconds, PAUSE_MIN), PAUSE_MAX))
+        at = match.end()
+    if not at:
+        return [text]
+    say(text[at:])
+    return parts
+
+
 def synthesize(text: str, voice: str | None = None, speed: float = 1.0,
                pronunciation: str = "normal", origin: str | None = None,
                whole: bool = False):
@@ -838,6 +889,9 @@ def synthesize(text: str, voice: str | None = None, speed: float = 1.0,
     and end; the CLI passes none and logs nothing. ``whole``: the caller collects
     the whole reading before using it (a WAV, MP3 or OGG file), so the engine reads
     it in one call, with its babble guard, instead of streaming it.
+
+    A pause tag in the text (see :func:`split_pauses`) is that much silence on top of
+    what the voice leaves around it; ``speed`` does not change it.
     """
     text = text.strip()
     if not text:
@@ -848,6 +902,10 @@ def synthesize(text: str, voice: str | None = None, speed: float = 1.0,
         raise ValueError(f"Cách đọc phải là {' hoặc '.join(PRONUNCIATIONS)}.")
     if not SPEED_MIN <= speed <= SPEED_MAX:
         raise ValueError(f"Tốc độ phải trong khoảng {SPEED_MIN}-{SPEED_MAX}.")
+
+    parts = split_pauses(text)
+    if sum(part for part in parts if isinstance(part, float)) > PAUSE_TOTAL:
+        raise ValueError(f"Tổng các khoảng nghỉ dài quá {PAUSE_TOTAL / 60:.0f} phút.")
 
     tts = engine()
     # A cloned voice travels to the engine as its enrolled pair; like a word in
@@ -867,22 +925,33 @@ def synthesize(text: str, voice: str | None = None, speed: float = 1.0,
     if resolved is None:
         raise ValueError(f"Không có giọng '{voice}'.")
 
-    spoken = respell.special(text, lexicon.load_user()) if pronunciation == "special" else text
-    in_one_call = whole or len(spoken.split()) <= SHORT_WORDS
+    if pronunciation == "special":
+        user = lexicon.load_user()
+        parts = [part if isinstance(part, float) else respell.special(part, user)
+                 for part in parts]
+    spoken = [part for part in parts if isinstance(part, str)]
+
+    def in_one_call(piece: str) -> bool:
+        return whole or len(piece.split()) <= SHORT_WORDS
+
     # On CUDA a one-call reading may capture a CUDA graph for its batch size, and
     # a stream's kernels on the scheduler's thread meanwhile break the capture and
     # kill the scheduler for good. So it runs alone; at RTF ~0.01 that is brief.
-    alone = in_one_call and _device == "cuda"
+    alone = _device == "cuda" and any(map(in_one_call, spoken))
 
     def generate():
         if alone:
             _wait_streams_drained(tts)
-        if in_one_call:
-            source = iter([tts.infer(spoken, voice=ref, max_chars=CHUNK_CHARS)])
-        else:
-            source = tts.infer_stream(spoken, voice=ref, max_chars=CHUNK_CHARS)
-        for chunk in stretch(source, speed):
-            yield np.asarray(chunk, dtype=np.float32)
+        for part in parts:
+            if isinstance(part, float):
+                yield np.zeros(round(part * SAMPLE_RATE), dtype=np.float32)
+                continue
+            if in_one_call(part):
+                source = iter([tts.infer(part, voice=ref, max_chars=CHUNK_CHARS)])
+            else:
+                source = tts.infer_stream(part, voice=ref, max_chars=CHUNK_CHARS)
+            for chunk in stretch(source, speed):
+                yield np.asarray(chunk, dtype=np.float32)
 
     def chunks():
         # The turn is taken on the first chunk asked for, not here, so a
@@ -903,7 +972,7 @@ def synthesize(text: str, voice: str | None = None, speed: float = 1.0,
             waited = time.monotonic() - arrived
             log_reading(rid, f"start waited={waited:.2f}s voice={resolved} speed={speed:.2f} "
                              f"pronunciation={pronunciation} chars={len(text)} "
-                             f"spoken_chars={len(spoken)}")
+                             f"spoken_chars={sum(map(len, spoken))}")
             source = generate()
             frames = count = 0
             compute = first = 0.0

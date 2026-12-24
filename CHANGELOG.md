@@ -10,6 +10,8 @@ the release before it builds.
 
 ### Added
 
+- `[nghỉ 0.8s]` in the text is a pause of that length, in the window, the CLI and the
+  HTTP API (`[pause 500ms]` and `[break]` work too).
 - Eight more voices: Bảo Trang, Gia Huy, Hà My, Hữu Đức, Kim Oanh, Mai Chi, Quang Minh
   and Tiến Đạt, 33 in all. They come from the VieNeu-TTS-Rust project (Apache-2.0),
   which does not say whose voices they are: check before using one commercially. A

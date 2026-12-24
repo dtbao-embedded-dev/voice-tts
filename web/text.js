@@ -4,6 +4,19 @@
 'use strict';
 
 (function (root) {
+  // A pause written in the text, [nghỉ 0.8s]: the same pattern as _PAUSE in app.py,
+  // which turns it into silence. Here it only has to stay in one piece.
+  const PAUSE = '\\[\\s{0,4}(?:' + ['nghỉ', 'nghi', 'pause', 'break'].flatMap((w) => [w, w.normalize('NFD')]).join('|')
+    + ')\\s{0,4}[:=]?\\s{0,4}(?:(?:\\d{1,6}(?:[.,]\\d{1,6})?|[.,]\\d{1,6})\\s{0,4}(?:ms|gi(?:â|a\u0302)y|s)?)?\\s{0,4}\\]';
+  const PAUSE_AT = new RegExp(PAUSE, 'iuy');
+  const PAUSES = new RegExp(PAUSE, 'giu');
+
+  // The end of the pause tag that starts at `i`, or 0 if none does.
+  function pauseEnd(src, i) {
+    PAUSE_AT.lastIndex = i;
+    return PAUSE_AT.test(src) ? PAUSE_AT.lastIndex : 0;
+  }
+
   // Markdown is written to be looked at; read aloud, its syntax is noise. Keep
   // the words and drop the marks: code blocks go entirely (nobody wants C read
   // to them), link text stays and its URL goes, table cells become a list.
@@ -20,7 +33,7 @@
       }
       if (opener) { fence = opener[1]; continue; }
 
-      if (/^\s{0,3}\[[^\]]+\]:\s*\S/.test(line)) continue;          // [ref]: url
+      if (/^\s{0,3}\[[^\]]+\]:\s*\S/.test(line) && !pauseEnd(line, line.indexOf('['))) continue;          // [ref]: url
       if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) continue;      // --- *** ___
       if (/^\s{0,3}=+\s*$/.test(line)) continue;                      // setext ===
       if (/^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line)) continue;  // |---|
@@ -38,6 +51,10 @@
     // Escaped marks are kept as the characters they protect; park them first so
     // the emphasis rules below never see them.
     const escaped = [];
+    text = text.replace(PAUSES, (tag) => {
+      escaped.push(tag);
+      return `\u0000${escaped.length - 1}\u0000`;
+    });
     text = text.replace(/\\([\\`*_{}[\]()#+\-.!~|<>])/g, (_, c) => {
       escaped.push(c);
       return `\u0000${escaped.length - 1}\u0000`;
@@ -89,7 +106,8 @@
   // `src.slice(start, end)`, so the page can highlight the one being read.
   // A sentence ends at . ! ? … (plus closing quotes or brackets) before a space,
   // or at a line break. Nothing inside <en>...</en> splits: the backend reads
-  // that span as one English piece. A piece with no letter or digit (a rule,
+  // that span as one English piece. A pause tag belongs to the sentence after it.
+  // A piece with no letter or digit (a rule,
   // a lone "...") rides with the sentence before it; at the start it is dropped.
   function splitSentences(src) {
     const out = [];
@@ -97,10 +115,12 @@
       while (from < to && /\s/.test(src[from])) from++;
       while (to > from && /\s/.test(src[to - 1])) to--;
       if (from >= to) return;
-      if (!/[\p{L}\p{N}]/u.test(src.slice(from, to))) {
+      const piece = src.slice(from, to);
+      const words = piece.replace(PAUSES, '');
+      if (!/[\p{L}\p{N}]/u.test(words)) {
         const last = out[out.length - 1];
-        if (last) { last.end = to; last.text = src.slice(last.start, to); }
-        return;
+        if (last) { last.end = to; last.text = src.slice(last.start, to); return; }
+        if (words === piece) return;   // no pause in it either: nothing to read
       }
       out.push({ start: from, end: to, text: src.slice(from, to) });
     };
@@ -115,6 +135,7 @@
         continue;
       }
       if (inEn) continue;
+      if (c === '[') { i = Math.max(i, pauseEnd(src, i) - 1); continue; }
       if (c === '\n') { push(start, i); start = i + 1; continue; }
       if (!ENDS.includes(c)) continue;
 
@@ -123,7 +144,7 @@
       const lone = j - i === 1 && c === '.';
       while (j < src.length && CLOSERS.includes(src[j])) j++;
       // 3.14, example.com, ESP32.bin: no space after it, no sentence end.
-      if (j < src.length && !/\s/.test(src[j])) { i = j - 1; continue; }
+      if (j < src.length && !/\s/.test(src[j]) && !pauseEnd(src, j)) { i = j - 1; continue; }
       if (lone) {
         const word = (src.slice(start, i).match(/[\p{L}.]+$/u) || [''])[0].toLowerCase();
         if (ABBREVIATIONS.has(word)) { i = j - 1; continue; }

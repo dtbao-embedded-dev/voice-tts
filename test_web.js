@@ -36,6 +36,9 @@ function checkStripMarkdown() {
     ['Dòng<br>mới và <b>đậm</b>, giữ <en>board</en>.', 'Dòng\nmới và đậm, giữ <en>board</en>.'],
     ['Giá \\*không\\* nghiêng', 'Giá *không* nghiêng'],
     ['a\n\n\n\n\nb   ', 'a\n\nb'],
+    // A pause tag is kept, even where it looks like a link or a reference.
+    ['Một [nghỉ 0.8s](x) hai [nghỉ][pause 1s] ba.\n[nghỉ 1s]: bốn',
+      'Một [nghỉ 0.8s](x) hai [nghỉ][pause 1s] ba.\n[nghỉ 1s]: bốn'],
   ];
   for (const [src, want] of cases) {
     assert.equal(stripMarkdown(src), want, JSON.stringify(src));
@@ -76,6 +79,12 @@ function checkSplit() {
     // What the user marked as English is read as one piece.
     ['Nói <en>Hello. How are you?</en> rồi đi. Hết.', ['Nói <en>Hello. How are you?</en> rồi đi.', 'Hết.']],
     ['  \n \t ', []],
+    // A pause tag starts the sentence after it; alone on a line it ends the one before.
+    ['Một. [nghỉ 0.8s] Hai. Ba', ['Một.', '[nghỉ 0.8s] Hai.', 'Ba']],
+    ['Một.[nghỉ .8s]Hai', ['Một.', '[nghỉ .8s]Hai']],
+    ['Một\n[pause: 2s]\nHai', ['Một\n[pause: 2s]', 'Hai']],
+    ['[nghỉ 1s]\nMột', ['[nghỉ 1s]', 'Một']],
+    ['Chờ [nghi 0,5 giây] rồi đi. Xem.[1] nhé', ['Chờ [nghi 0,5 giây] rồi đi.', 'Xem.[1] nhé']],
   ];
   for (const [src, want] of cases) {
     assert.deepEqual(texts(src), want, JSON.stringify(src));
