@@ -12,6 +12,8 @@ the release before it builds.
 
 - `[nghỉ 0.8s]` in the text is a pause of that length, in the window, the CLI and the
   HTTP API (`[pause 500ms]` and `[break]` work too).
+- An OpenAI-style API, `POST /v1/audio/speech` and `GET /v1/models`: programs that can
+  use another OpenAI address read with this server. The server's token is the API key.
 - Eight more voices: Bảo Trang, Gia Huy, Hà My, Hữu Đức, Kim Oanh, Mai Chi, Quang Minh
   and Tiến Đạt, 33 in all. They come from the VieNeu-TTS-Rust project (Apache-2.0),
   which does not say whose voices they are: check before using one commercially. A
@@ -21,6 +23,8 @@ the release before it builds.
 
 - Saving a reading of about a minute or more as OGG closed the app, or the server, on
   the spot: the encoder ran out of stack. It is now given the audio in small pieces.
+- Cloning over the API with a wrong query could drop the connection instead of
+  answering why.
 - The window left a different silence after every sentence, 0.2 to 0.5 s and the same
   between two paragraphs. It is now 0.5 s, 0.7 s at a line break, shorter at a higher
   speed: what the engine leaves when it reads the text in one go.

@@ -442,6 +442,85 @@ def check_turns(base: str) -> None:
           "the rest in arrival order, a hang-up hands the turn on")
 
 
+def openai_post(base: str, body: dict, headers: dict | None = None) -> tuple[int, dict, bytes]:
+    req = urllib.request.Request(f"{base}/v1/audio/speech", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json", **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, {k.lower(): v for k, v in exc.headers.items()}, exc.read()
+
+
+def check_openai(base: str) -> None:
+    """What an OpenAI client sends is read, and refused in the shape it understands."""
+    import soundfile
+
+    ask = {"model": "tts-1", "input": "một hai ba bốn năm", "voice": "Stub B"}
+    seconds = 0.5  # the stub's tone for five words
+    for fmt, media in ((None, "audio/mpeg"), ("mp3", "audio/mpeg"), ("wav", "audio/wav"),
+                       ("flac", "audio/flac"), ("opus", "audio/ogg")):
+        status, headers, body = openai_post(base, ask | ({"response_format": fmt} if fmt else {}))
+        assert status == 200 and headers["content-type"] == media, (fmt, status, body[:200])
+        assert abs(soundfile.info(io.BytesIO(body)).duration - seconds) < 0.1, fmt
+    assert app._engine.last_voice == "Stub B", app._engine.last_voice
+
+    status, headers, body = openai_post(base, ask | {"response_format": "pcm"})
+    assert status == 200 and headers["content-type"].startswith("audio/pcm"), (status, headers)
+    pcm = np.frombuffer(body, dtype="<i2") / 32767
+    assert len(pcm) == seconds * 24000, f"pcm: {len(pcm)} samples"
+    tone = 0.3 * np.sin(2 * np.pi * 220 * np.arange(len(pcm)) / 24000)
+    assert np.abs(pcm - tone)[100:-100].max() < 0.002, "pcm is not the tone at 24 kHz"
+
+    # The names every OpenAI client offers stand for voices of this engine.
+    stub = app._engine
+    stub.VOICES = stub.VOICES | {"Ngọc Huyền": {"gender": "Nữ", "description": "Nữ · Bắc"}}
+    try:
+        for voice in ("nova", "Nova", {"id": "nova"}):
+            assert openai_post(base, ask | {"voice": voice})[0] == 200, voice
+            assert stub.last_voice == "Ngọc Huyền", (voice, stub.last_voice)
+    finally:
+        del stub.VOICES
+
+    def refused(body: dict, want: int, *words: str) -> None:
+        status, _, answer = openai_post(base, body)
+        error = json.loads(answer).get("error")
+        assert status == want and error and set(error) == {"message", "type", "param", "code"}, \
+            (body, status, answer)
+        for word in words:
+            assert word in error["message"], (word, error)
+
+    refused(ask | {"voice": "nobody"}, 400, "nobody")
+    refused(ask | {"response_format": "aac"}, 400, "aac", "mp3")
+    refused(ask | {"stream_format": "sse"}, 400, "sse")
+    refused(ask | {"speed": 4.0}, 400)
+    refused(ask | {"input": " "}, 400)
+    refused({"model": "tts-1"}, 400, "input")
+
+    status, _, body = request(f"{base}/v1/models")
+    models = json.loads(body)
+    assert status == 200 and models["object"] == "list" and models["data"][0]["object"] == "model"
+    status, _, body = request(f"{base}/v1/nothing")
+    assert status == 404 and "error" in json.loads(body), body
+    assert "detail" in json.loads(request(f"{base}/api/nothing")[2]), "/api changed its errors"
+
+    app.set_token(TOKEN)
+    try:
+        for status, _, body in (openai_post(base, ask), request(f"{base}/v1/models")):
+            assert status == 401 and json.loads(body)["error"]["code"] == "invalid_api_key", body
+        good = {"Authorization": f"Bearer {TOKEN}"}
+        assert openai_post(base, ask, good)[0] == 200, "the token as API key was refused"
+    finally:
+        app.set_token(None)
+
+    queued, app.MAX_QUEUED = app.MAX_QUEUED, 0
+    try:
+        refused(ask, 503)
+    finally:
+        app.MAX_QUEUED = queued
+    print("openai: every format, voice aliases, its error shape, token as key, admission")
+
+
 def check_burst(base: str) -> None:
     """More readings than the server has worker threads (anyio's 40): the ones
     waiting their turn must not hold the threads the ones being heard run on, or
@@ -1333,6 +1412,17 @@ def check_clones(base: str, tmp: Path) -> None:
         for path, data, want in refusals:
             status, body = clone_call(base, "POST", path, data)
             assert status == want, (path, status, body)
+        # Refused before the body is in: the answer must still reach a client that
+        # is slow to send it, not a reset connection.
+        port, data = int(base.rsplit(":", 1)[1]), clip(5)
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+            sock.sendall(b"POST /api/voices/clone?filename=a.wav HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                         b"Content-Type: application/octet-stream\r\nConnection: close\r\n"
+                         + f"Content-Length: {len(data)}\r\n\r\n".encode())
+            for at in range(0, len(data), 40_000):
+                time.sleep(0.05)
+                sock.sendall(data[at:at + 40_000])
+            assert b" 422 " in sock.recv(4096).split(b"\r\n")[0]
         status, _ = clone_call(base, "POST", "/api/voices/clone?name=Text", b"x",
                                content_type="text/plain")
         assert status == 415, "a text/plain clone needs no preflight from another site"
@@ -2029,6 +2119,7 @@ def run_checks() -> int:
         check_cli_failures(base, Path(tmp))
         check_wav_format(base)
         check_turns(base)
+        check_openai(base)
         check_burst(base)
         check_load_failure(base)
         check_reading_log(base)

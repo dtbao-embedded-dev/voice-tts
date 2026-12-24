@@ -33,9 +33,13 @@ import anyio
 import numpy as np
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exception_handlers import (http_exception_handler,
+                                        request_validation_exception_handler)
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from numpy.lib.stride_tricks import sliding_window_view
 from pydantic import BaseModel
 
@@ -116,29 +120,62 @@ def set_gui_hosts(*ports: int | None) -> None:
                            for name in ("127.0.0.1", "localhost")) or None
 
 
+OPENAI = "/v1/"  # the paths that speak OpenAI's API, errors included
+
+
+def refusal(request: Request, status: int, message: str, headers=None) -> JSONResponse:
+    """An error answer in the shape the path's clients read: FastAPI's own
+    ``{"detail"}``, or OpenAI's ``{"error": {...}}`` under ``/v1/``."""
+    body: dict = {"detail": message}
+    if request.url.path.startswith(OPENAI):
+        body = {"error": {"message": message, "param": None,
+                          "type": "server_error" if status >= 500 else "invalid_request_error",
+                          "code": "invalid_api_key" if status == 401 else None}}
+    return JSONResponse(body, status_code=status, headers=headers)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_error(request: Request, exc: StarletteHTTPException) -> Response:
+    if request.url.path.startswith(OPENAI):
+        return refusal(request, exc.status_code, str(exc.detail), exc.headers)
+    return await http_exception_handler(request, exc)
+
+
+@app.exception_handler(RequestValidationError)
+async def bad_request(request: Request, exc: RequestValidationError) -> Response:
+    if request.url.path.startswith(OPENAI):
+        told = "; ".join(f"{'.'.join(map(str, e['loc'][1:]))}: {e['msg']}" for e in exc.errors())
+        return refusal(request, 400, told)
+    # A wrong query is refused before the route reads the body. (A JSON body has
+    # been read by now, and waiting for more of it would hang.)
+    if request.headers.get("content-type", "").startswith("application/octet-stream"):
+        await _drain(request)
+    return await request_validation_exception_handler(request, exc)
+
+
 @app.middleware("http")
 async def require_host(request: Request, call_next):
     if _gui_hosts is not None and request.headers.get("host", "").lower() not in _gui_hosts:
-        return JSONResponse({"detail": "Sai địa chỉ."}, status_code=421)
+        return refusal(request, 421, "Sai địa chỉ.")
     return await call_next(request)
 
 
 @app.middleware("http")
 async def require_token(request: Request, call_next):
-    """Guard the API, not the page: the page is static and carries nothing.
+    """Guard the APIs, not the page: the page is static and carries nothing.
 
     A script sends ``Authorization: Bearer``; the web UI cannot add a header to
     its own fetches without knowing the token, so it rides on the cookie that
     ``/?token=`` sets instead.
     """
-    if _token is None or not request.url.path.startswith("/api/"):
+    if _token is None or not request.url.path.startswith(("/api/", OPENAI)):
         return await call_next(request)
     auth = request.headers.get("authorization", "")
     bearer = auth[7:] if auth.lower().startswith("bearer ") else None
     if _token_ok(bearer) or _token_ok(request.cookies.get(TOKEN_COOKIE)):
         return await call_next(request)
     await _drain(request)
-    return JSONResponse({"detail": "Thiếu hoặc sai token."}, status_code=401)
+    return refusal(request, 401, "Thiếu hoặc sai token.")
 
 
 @app.middleware("http")
@@ -356,9 +393,8 @@ class EngineUnavailable(RuntimeError):
 
 
 @app.exception_handler(EngineUnavailable)
-async def engine_unavailable(_: Request, exc: EngineUnavailable) -> JSONResponse:
-    return JSONResponse({"detail": str(exc)}, status_code=503,
-                        headers={"Retry-After": f"{LOAD_RETRY:.0f}"})
+async def engine_unavailable(request: Request, exc: EngineUnavailable) -> JSONResponse:
+    return refusal(request, 503, str(exc), {"Retry-After": f"{LOAD_RETRY:.0f}"})
 
 
 def engine():
@@ -746,11 +782,20 @@ ENCODINGS = {
 ENCODE_MAX_BYTES = 400 * 1024 * 1024
 
 
+# What /v1/audio/speech can answer with besides WAV and raw PCM.
+OPENAI_ENCODINGS = {
+    "mp3": ENCODINGS["mp3"],
+    "opus": ("OGG", "OPUS", "audio/ogg"),
+    "flac": ("FLAC", "PCM_16", "audio/flac"),
+}
+
+
 def encode_audio(audio: np.ndarray, fmt: str) -> bytes:
-    """``audio`` (float32 mono at ``SAMPLE_RATE``) as a complete MP3 or OGG file."""
+    """``audio`` (float32 mono at ``SAMPLE_RATE``) as a complete file in ``fmt``, a key
+    of ``ENCODINGS`` or ``OPENAI_ENCODINGS``."""
     import soundfile
 
-    container, codec, _ = ENCODINGS[fmt]
+    container, codec, _ = (ENCODINGS | OPENAI_ENCODINGS)[fmt]
     buf = io.BytesIO()
     with soundfile.SoundFile(buf, "w", SAMPLE_RATE, 1, format=container, subtype=codec) as out:
         # A second at a time: libvorbis works on the stack, and a minute of audio
@@ -1098,10 +1143,16 @@ async def tts_stream(req: SpeakRequest, request: Request):
     any player opens: the whole reading is synthesized first, then sent as one
     file with its real length in ``Content-Length``.
     """
+    return await _admitted_reading(_read_aloud, req, request)
+
+
+async def _admitted_reading(read, req, request: Request) -> Response:
+    """``read(req, client address)`` on a reading thread, holding a place in the queue
+    until its response is done with."""
     admit_reading()
     response = None
     try:
-        response = await in_reading_thread(_read_aloud, req,
+        response = await in_reading_thread(read, req,
                                            request.client.host if request.client else "-")
         return response
     finally:
@@ -1143,6 +1194,99 @@ def _read_aloud(req: SpeakRequest, client: str) -> Response:
         media_type="application/octet-stream",
         headers={"X-Sample-Rate": str(SAMPLE_RATE), "Cache-Control": "no-store"},
     )
+
+
+# The voices every OpenAI client offers, as the nearest of this engine's.
+OPENAI_VOICES = {"alloy": "Hải Đăng", "echo": "Minh Đức", "fable": "Thanh Bình",
+                 "onyx": "Đức Trí", "nova": "Ngọc Huyền", "shimmer": "Mai Anh"}
+OPENAI_MODEL = "vieneu-v3-turbo"
+OPENAI_PCM_RATE = 24_000  # what OpenAI's "pcm" is, and its clients assume
+
+
+class OpenAISpeech(BaseModel):
+    """OpenAI's ``audio/speech`` request. Any ``model`` is this engine; fields it does
+    not have (``instructions``) are ignored, as clients send them unasked."""
+
+    input: str
+    model: str = OPENAI_MODEL
+    voice: str | dict | None = None
+    response_format: str = "mp3"
+    speed: float = 1.0
+    stream_format: str = "audio"
+    # Not OpenAI's; see SpeakRequest.
+    pronunciation: Literal["normal", "special"] = "normal"
+
+
+def _half_rate(chunks):
+    """Mono float32 ``chunks`` at half their sample rate, as they come.
+
+    A 95-tap low-pass first, so what lies above the new limit does not fold back into
+    the speech. Yields half the samples in all, with no delay.
+    """
+    reach = 47
+    n = np.arange(-reach, reach + 1)
+    taps = (np.sinc(n * 0.46) * np.blackman(2 * reach + 3)[1:-1]).astype(np.float32)
+    taps /= taps.sum()
+    held = np.zeros(reach, dtype=np.float32)
+    for chunk in itertools.chain(chunks, [np.zeros(reach, dtype=np.float32)]):
+        held = np.concatenate([held, chunk])
+        if len(held) >= len(taps):
+            half = np.convolve(held, taps, "valid")[::2]
+            held = held[2 * len(half):]
+            yield half
+
+
+def _openai_speech(req: OpenAISpeech, client: str) -> Response:
+    """The response to an OpenAI request: a file, or raw PCM still to be generated."""
+    formats = (*OPENAI_ENCODINGS, "wav", "pcm")
+    if req.response_format not in formats:
+        raise HTTPException(400, f"response_format '{req.response_format}' không có; "
+                                 f"dùng {', '.join(formats)}.")
+    if req.stream_format != "audio":
+        raise HTTPException(400, f"stream_format '{req.stream_format}' không có; dùng audio.")
+    voice = req.voice.get("id") if isinstance(req.voice, dict) else req.voice
+    if voice is not None and not isinstance(voice, str):
+        raise HTTPException(400, "voice phải là tên giọng.")
+    alias = OPENAI_VOICES.get((voice or "").lower())
+    if alias and not any(v["name"] == voice for v in all_voices()[0]):
+        voice = alias
+    pcm = req.response_format == "pcm"
+    try:
+        _, chunks = synthesize(req.input, voice, req.speed, req.pronunciation,
+                               origin=f"client={client} format=openai-{req.response_format}",
+                               whole=not pcm)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+    headers = {"Cache-Control": "no-store"}
+    if pcm:
+        def samples():
+            with closing(chunks):
+                for chunk in _half_rate(chunks):
+                    yield (np.clip(chunk, -1.0, 1.0) * 32767).astype("<i2").tobytes()
+
+        return ClosingStream(samples(), media_type="audio/pcm",
+                             headers={**headers, "X-Sample-Rate": str(OPENAI_PCM_RATE)})
+    if req.response_format == "wav":
+        return Response(wav_bytes(chunks), media_type="audio/wav", headers=headers)
+    audio = np.concatenate([np.zeros(0, dtype=np.float32), *chunks])
+    return Response(encode_audio(audio, req.response_format), headers=headers,
+                    media_type=OPENAI_ENCODINGS[req.response_format][2])
+
+
+@app.post("/v1/audio/speech")
+async def openai_speech(req: OpenAISpeech, request: Request):
+    """OpenAI's text to speech, so that its clients can use this server. ``pcm`` is
+    streamed as it is generated; the other formats are whole files."""
+    return await _admitted_reading(_openai_speech, req, request)
+
+
+@app.get("/v1/models")
+def openai_models() -> dict:
+    """The one model there is, under its own name and the one clients ask for."""
+    return {"object": "list", "data": [
+        {"id": name, "object": "model", "created": 0, "owned_by": "voice-tts"}
+        for name in (OPENAI_MODEL, "tts-1")]}
 
 
 class LexiconEntry(BaseModel):

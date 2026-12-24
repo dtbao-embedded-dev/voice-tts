@@ -442,6 +442,8 @@ listener left) or `error ... error=<exception>`. The text is not logged unless
 | `GET /api/lexicon` | `{"builtin": [...], "user": [...]}`, each entry `{"word", "say", "matchCase"}` |
 | `PUT /api/lexicon` | replaces the user's words with `{"user": [...]}`; answers the new state, `400` for an empty, duplicate or over-long entry |
 | `POST /api/tts/stream` | raw float32 LE mono at 48 kHz, streamed as it is generated; or one WAV, MP3 or OGG file with `"format"` |
+| `POST /v1/audio/speech` | OpenAI's text to speech, see [OpenAI clients](#openai-clients) |
+| `GET /v1/models` | the models an OpenAI client may name (any name is accepted) |
 | `POST /api/encode?format=mp3\|ogg` | the request body - 16-bit LE mono PCM at 48 kHz - encoded as one MP3 or OGG (Vorbis) file; how the window saves what it already read |
 
 `GET /api/voices` is the list of voices a request may name - featured voices first,
@@ -554,6 +556,31 @@ curl -H "Authorization: Bearer <token>" http://<host>:8760/api/voices   # names 
 curl -H "Authorization: Bearer <token>" http://<host>:8760/api/status   # {"state": "ready", "loaded": true}
 curl -H "Authorization: Bearer <token>" http://<host>:8760/api/version  # {"version": "0.12.0"}
 ```
+
+### OpenAI clients
+
+A program that speaks OpenAI's API and lets you set the address can read with this
+server: base URL `http://<host>:8760/v1`, the server's token as the API key (anything
+when it has none).
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://<host>:8760/v1", api_key="<token>")
+client.audio.speech.create(model="tts-1", voice="Mai Anh",
+                           input="Xin chào, đây là ví dụ.").write_to_file("speech.mp3")
+```
+
+- `voice` is a name from `/api/voices`, cloned ones too, or one of OpenAI's: `alloy` is
+  Hải Đăng, `echo` Minh Đức, `fable` Thanh Bình, `onyx` Đức Trí, `nova` Ngọc Huyền and
+  `shimmer` Mai Anh.
+- `response_format` is `mp3` (default), `opus`, `flac` or `wav`, whole files at 48 kHz,
+  or `pcm`, 16-bit mono at 24 kHz streamed as it is generated. There is no `aac`, and no
+  `stream_format="sse"`.
+- `speed` is 0.5-2.0, not OpenAI's 0.25-4.0. `instructions` is ignored. For the reading
+  of technical terms add `extra_body={"pronunciation": "special"}`.
+- Errors come in OpenAI's shape: `400` for a bad request, `401` for the token, `503`
+  while the model cannot load or the queue is full.
 
 ## Docker (Linux server)
 
