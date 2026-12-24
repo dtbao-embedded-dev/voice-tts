@@ -436,7 +436,7 @@ listener left) or `error ... error=<exception>`. The text is not logged unless
 | --- | --- |
 | `GET /api/status` | `{"state": "loading" \| "ready" \| "error"}` while the model warms up; once ready, `"device": "cpu" \| "cuda" \| "dml"` and `"loaded": false` while the model is dropped for being idle |
 | `GET /api/version` | `{"version": "0.12.0"}` - the version the server runs (`voice-tts --version` is the CLI's own) |
-| `GET /api/voices` | the 25 preset voices with region, gender and description, then the cloned ones (`"cloned": true`), the default voice, `sampleRate` and `maxChars` |
+| `GET /api/voices` | the 33 preset voices with region, gender and description, then the cloned ones (`"cloned": true`), the default voice, `sampleRate` and `maxChars` |
 | `POST /api/voices/clone?name=<name>&filename=<file>` | clones a voice from the body (an audio file, `application/octet-stream`, at most 20 MB, at least 3 s); `filename` lends only its extension. Answers the new voice entry; `400` for a taken name, a short or unreadable clip |
 | `DELETE /api/voices/<name>` | forgets a cloned voice; `404` for a preset or an unknown name |
 | `GET /api/lexicon` | `{"builtin": [...], "user": [...]}`, each entry `{"word", "say", "matchCase"}` |
@@ -733,7 +733,10 @@ carries on without one: the window closes as before, `serve` keeps serving.
 - **Licence.** The model card puts every shipped artifact - weights, ONNX exports and
   the preset-voice assets - under Apache-2.0 and allows commercial use of the audio;
   keep the notices of [pnnbao97/VieNeu-TTS](https://github.com/pnnbao97/VieNeu-TTS)
-  and the model repo when redistributing the exe. Cloning a voice you have no rights
+  and the model repo when redistributing the exe. Eight of the preset voices (Bảo
+  Trang, Gia Huy, Hà My, Hữu Đức, Kim Oanh, Mai Chi, Quang Minh, Tiến Đạt) come from
+  [VieNeu-TTS-Rust](https://github.com/vuisme/VieNeu-TTS-Rust), also Apache-2.0; that
+  project does not say whose voices they are. Cloning a voice you have no rights
   to is not covered.
 - **One icon everywhere.** `icon.py` draws the white sound wave on a black disc for
   the tray, the window title bar and taskbar button, the Start Menu shortcut, the
@@ -813,6 +816,7 @@ app.py                    FastAPI backend + native window entry point
 tray.py                   system tray icon, its native menu (pystray) and the popup menu
 lexicon.py                whole-word respellings for the special pronunciation
 clones.py                 cloned voices: speaker embedding + codes in voices.json
+presets.py                changes to the built-in voices; presets.json holds their data
 icon.py                   the app icon, one geometry: tray/window/exe .ico and /favicon.svg
 cli.py                    command line: subcommands and flags, stdlib-only at import
 test_tts.py               assert-based smoke test over the real HTTP path

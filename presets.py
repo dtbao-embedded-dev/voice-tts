@@ -1,5 +1,8 @@
 """What this app changes in the engine's built-in voices, from ``presets.json``.
 
+``voices``: eight more, taken from the VieNeu-TTS-Rust project (``source`` in the
+file). Hữu Đức needed the repair below too, and is stored with it.
+
 ``repairs``: three presets lose the first consonant of a sentence that opens with
 ph, s, kh or x ("Phần mềm" as "ần mềm"), in 17-46 % of 48 readings each. Their
 speaker embedding does not match their own reference audio, and in two of them that
@@ -32,3 +35,16 @@ def apply(tts) -> None:
             continue
         preset["speaker_emb"] = np.asarray(fix["speaker_emb"], dtype=np.float32)
         preset["codes"] = preset["codes"][fix["skip"]:]
+    for voice in data["voices"]:
+        if tts.resolve_voice_name(voice["name"]) is not None:
+            continue  # this vieneu ships it itself
+        # vieneu has no public way to add a voice that is already enrolled.
+        tts._preset_voices[voice["name"]] = {
+            "description": voice["description"],
+            "gender": voice["gender"],
+            "style": voice["style"],
+            "featured": None,
+            "aliases": [],
+            "speaker_emb": np.asarray(voice["speaker_emb"], dtype=np.float32),
+            "codes": np.asarray(voice["codes"], dtype=np.int64),
+        }

@@ -8,6 +8,13 @@ the release before it builds.
 
 ## [Unreleased]
 
+### Added
+
+- Eight more voices: Bảo Trang, Gia Huy, Hà My, Hữu Đức, Kim Oanh, Mai Chi, Quang Minh
+  and Tiến Đạt, 33 in all. They come from the VieNeu-TTS-Rust project (Apache-2.0),
+  which does not say whose voices they are: check before using one commercially. A
+  voice of yours by one of these names stays yours.
+
 ### Fixed
 
 - About 40 readings waiting at once froze the server for good: the waiting ones held

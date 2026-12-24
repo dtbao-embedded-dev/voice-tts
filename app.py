@@ -559,7 +559,9 @@ def all_voices() -> tuple[list[dict], str | None]:
         cloned, error = [_clone_entry(v) for v in clones.load()], None
     except ValueError as exc:
         cloned, error = [], str(exc)
-    return preset_voices() + cloned, error
+    # A reading takes the user's voice over a preset of the same name; list that one.
+    own = {v["name"] for v in cloned}
+    return [v for v in preset_voices() if v["name"] not in own] + cloned, error
 
 
 def default_voice() -> str:

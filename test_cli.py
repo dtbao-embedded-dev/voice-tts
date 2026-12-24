@@ -32,6 +32,7 @@ import numpy as np
 
 import app
 import cli
+import clones
 
 TOKEN = "s3cret-token"
 ROOT = Path(__file__).resolve().parent
@@ -46,6 +47,8 @@ class StubEngine:
         "Stub A": {"gender": "Nữ", "description": "Nữ · Bắc · stub", "featured": 1},
         "Stub B": {"gender": "Nam", "description": "Nam · Nam · stub"},
     }
+
+    _preset_voices: dict = {}  # where presets.py puts the extra voices; not listed here
 
     def list_preset_voices(self):
         return [(name, name) for name in self.VOICES]
@@ -1301,6 +1304,15 @@ def check_clones(base: str, tmp: Path) -> None:
         post(base, {"text": "chào", "voice": "Stub B", "format": "wav"})
         assert app._engine.last_voice == "Stub B", "a preset must still go by name"
 
+        # An update brought a preset by the name of a voice the user already had.
+        clones.add("Stub B", np.full(192, 7.0), None)
+        listed = json.loads(request(f"{base}/api/voices")[2])["voices"]
+        assert [(v["name"], v.get("cloned", False)) for v in listed] == [
+            ("Stub A", False), (name, True), ("Stub B", True)], listed
+        post(base, {"text": "chào", "voice": "Stub B", "format": "wav"})
+        assert float(app._engine.last_voice["speaker_emb"][0]) == 7.0, "the user's voice lost"
+        assert clone_call(base, "DELETE", "/api/voices/Stub%20B")[0] == 200
+
         refusals = [
             (f"/api/voices/clone?name={quote('giọng TÔI')}&filename=a.wav", clip(5), 400),
             ("/api/voices/clone?name=Stub%20A&filename=a.wav", clip(5), 400),
@@ -1468,7 +1480,10 @@ def check_presets() -> None:
     """The repaired presets are changed only while they are the ones it was made for."""
     import presets
 
-    fixes = json.loads(presets.DATA.read_text(encoding="utf-8"))["repairs"]
+    data = json.loads(presets.DATA.read_text(encoding="utf-8"))
+    fixes, extra = data["repairs"], [v["name"] for v in data["voices"]]
+    assert extra == ["Bảo Trang", "Gia Huy", "Hà My", "Hữu Đức", "Kim Oanh", "Mai Chi",
+                     "Quang Minh", "Tiến Đạt"], extra
     assert [f["name"] for f in fixes] == ["Thái Sơn", "Thanh Bình", "Thiện Minh"]
 
     class Engine:
@@ -1476,6 +1491,8 @@ def check_presets() -> None:
             self.voices = {f["name"]: {
                 "speaker_emb": np.array([x + shift for x in f["was"]] + [0.0] * 188),
                 "codes": np.zeros((f["frames"], 16), dtype=np.int64)} for f in fixes[1:]}
+            self.voices["Gia Huy"] = "the engine's own"
+            self._preset_voices = self.voices
 
         def resolve_voice_name(self, name):
             return name if name in self.voices else None
@@ -1490,11 +1507,18 @@ def check_presets() -> None:
         assert np.allclose(voice["speaker_emb"], fix["speaker_emb"]), fix["name"]
         assert voice["speaker_emb"].shape == (192,) and voice["speaker_emb"].dtype == np.float32
         assert len(voice["codes"]) == fix["frames"] - fix["skip"], fix["name"]
+    assert set(extra) <= set(engine.voices), "an extra voice was not added"
+    assert engine.voices["Gia Huy"] == "the engine's own", "the engine's own voice was replaced"
+    for name in set(extra) - {"Gia Huy"}:
+        voice = engine.voices[name]
+        assert voice["speaker_emb"].shape == (192,) and voice["codes"].shape[1:] == (16,), name
+        assert app._region_of(voice) in app.REGIONS, name
     engine = Engine(0.01)
     presets.apply(engine)
     for fix in fixes[1:]:
         assert len(engine.voices[fix["name"]]["codes"]) == fix["frames"], "a newer preset changed"
-    print("presets: the three faulty ones are repaired, a preset that changed is left alone")
+    print("presets: the three faulty ones are repaired, a preset that changed is left alone; "
+          "eight more voices")
 
 
 def check_engine_threads() -> None:
