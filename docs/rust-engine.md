@@ -1,6 +1,6 @@
 # The Rust engine
 
-On the CPU the v3 Turbo model is run by `vieneu_native`, a Rust module in `native/`,
+The v3 Turbo model is run by `vieneu_native`, a Rust module in `native/`,
 instead of ONNX Runtime. Only the model moved: voices, text, phonemes, chunks, pauses and
 cloning are still vieneu's and sea-g2p's Python (`rust_engine.py`), so pronunciation is
 the same by construction. The model code is five files of
@@ -26,6 +26,10 @@ time on a quiet one.
 | PyTorch on CUDA | 25 s | 0.08 s | 0.33 | 1.3 s | 2523 MB |
 
 The app's load includes 0.7 s of starting Python; the model itself takes 0.4 s.
+
+The GPU builds were to go if, for one listener, this engine was no slower than CUDA, had
+its first audio within 0.4 s and wrote an 82 s file within 20 s. It did all three
+(`docs/gpu.md` has what was given up).
 
 **Windows slows down a process without a window in front**: low clocks, efficiency
 cores. The app in the tray, or as a server, is one, and `keep_full_speed()` (`app.py`) opts

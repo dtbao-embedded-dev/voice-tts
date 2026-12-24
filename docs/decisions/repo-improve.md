@@ -122,3 +122,10 @@ line. Adopted patterns are not listed: their record is the commit that landed th
 - Status: rejected
 - Reason: half the sample rate of the present model, for a speed the q8 model already gives.
 - Superseded-by: none
+
+### 2026-12-24 — Keep a GPU build beside the Rust CPU engine
+- Upstream: https://github.com/vuisme/VieNeu-TTS-Rust@v0.2.6
+- Verdict: reject
+- Status: rejected
+- Reason: one listener at a time is how the app is used, and there the CPU reads at RTF 0.16 against CUDA's 0.33 (docs/rust-engine.md); whole files and many listeners at once were faster on the GPU and were given up for one 1.3 GB build instead of a second one of 5.3 GB.
+- Superseded-by: none

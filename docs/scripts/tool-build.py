@@ -4,20 +4,16 @@
     python docs/scripts/tool-build.py             # set up (if needed) and launch
     python docs/scripts/tool-build.py --check     # set up and run the smoke test
     python docs/scripts/tool-build.py --package   # set up and build dist/VoiceTTS/
-    python docs/scripts/tool-build.py --installer # wrap it in dist/VoiceTTS-cpu-<ver>-setup.exe
+    python docs/scripts/tool-build.py --installer # wrap it in dist/VoiceTTS-<ver>-setup.exe
     python docs/scripts/tool-build.py --setup     # set up only
 
     python docs/scripts/tool-build.py --package --server-only   # dist/voice-tts: console,
                                                                 # server + CLI, no window
     python docs/scripts/tool-build.py --smoke dist/voice-tts    # run a build offline as a
                                                                 # server and read a sentence
-    python docs/scripts/tool-build.py --smoke-installer dist/VoiceTTS-cpu-0.6.0-setup.exe
+    python docs/scripts/tool-build.py --smoke-installer dist/VoiceTTS-0.6.0-setup.exe
         # install silently into a temp dir, --smoke it, uninstall it. Like every
         # install, it stops a running VoiceTTS.exe first.
-    python docs/scripts/tool-build.py --smoke dist/VoiceTTS/VoiceTTS.exe --device cpu
-        # --device: run the engine there, and fail unless /api/status says it does
-
-    --variant cpu|nvidia|amd picks the engine build and its venv (default cpu).
     python docs/scripts/tool-build.py --release-notes 0.5.0     # that version's CHANGELOG
                                                                 # section, for the release
 
@@ -37,39 +33,15 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-# Each build variant runs on its own venv, from its own requirements file; the
-# later files pull the earlier ones in with -r, and all of them feed the stamp.
-#   cpu    - the torch-free ONNX engine on the CPU (the default, and Docker's)
-#   nvidia - vieneu's PyTorch engine on CUDA (torch cu128, ~3 GB more)
-#   amd    - the ONNX engine on DirectML (onnxruntime-directml in place of onnxruntime)
-VARIANTS = {
-    "cpu": (".venv", ("requirements.txt", "requirements-desktop.txt")),
-    "nvidia": (".venv-nvidia", ("requirements.txt", "requirements-desktop.txt",
-                                "requirements-nvidia.txt")),
-    "amd": (".venv-amd", ("requirements.txt", "requirements-desktop.txt",
-                          "requirements-amd.txt")),
-}
-# The amd build's runtime, pinned in requirements-amd.txt.
-DIRECTML = "onnxruntime-directml"
-VARIANT = "cpu"
-
-
-def use_variant(name: str) -> None:
-    """Point the venv and requirements globals at ``name``'s; every step reads them."""
-    global VARIANT, VENV, PY, REQ_FILES, REQS, STAMP, MODEL_STAGE, EXE_ICON
-    venv, reqs = VARIANTS[name]
-    VARIANT = name
-    VENV = ROOT / venv
-    PY = VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    REQ_FILES = tuple(ROOT / r for r in reqs)
-    REQS = REQ_FILES[-1]
-    STAMP = VENV / ".requirements-sha256"
-    # Staged outside build/ and dist/: PyInstaller's --clean wipes both.
-    MODEL_STAGE = VENV / "model-bundle"
-    EXE_ICON = VENV / "build-icon" / "voice-tts.ico"
-
-
-use_variant(VARIANT)
+VENV = ROOT / ".venv"
+PY = VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+# The second pulls the first in with -r, and both feed the stamp.
+REQ_FILES = (ROOT / "requirements.txt", ROOT / "requirements-desktop.txt")
+REQS = REQ_FILES[-1]
+STAMP = VENV / ".requirements-sha256"
+# Staged outside build/ and dist/: PyInstaller's --clean wipes both.
+MODEL_STAGE = VENV / "model-bundle"
+EXE_ICON = VENV / "build-icon" / "voice-tts.ico"
 # The engine resolves its weights from two Hub repos - the backbone and the audio
 # codec - and needs both. Read off vieneu's _V3_REPO / _CODEC_REPO; verify_stage()
 # is what catches this list going stale after an upgrade.
@@ -86,9 +58,9 @@ ONNX_OTHER = "onnx_int8"
 # The Rust engine: its crate, and the model file rust_engine.MODEL_FILE names.
 NATIVE = ROOT / "native"
 RUST_MODEL = "gguf/vieneu-v3-turbo-q8_0.gguf"
-# What the bundled (ONNX) build leaves out of the backbone snapshot: the other
-# precision's graphs, and `update/` - the PyTorch weights the nvidia variant
-# downloads into the same cache, 237 MB the CPU engine never reads.
+# What the bundle leaves out of the backbone snapshot: the other precision's graphs, and
+# `update/` - PyTorch weights, 237 MB nothing here reads, which the NVIDIA build of 0.12
+# and earlier downloaded into the same cache.
 STAGE_SKIP = (ONNX_OTHER, "update")
 NSI = ROOT / "docs" / "scripts" / "voice-tts.nsi"
 
@@ -146,34 +118,8 @@ def ensure_deps(server_only: bool = False) -> None:
     t0 = step("deps")
     run([str(PY), "-m", "pip", "install", "--upgrade", "--quiet", "pip"])
     run([str(PY), "-m", "pip", "install", "--quiet", "-r", str(files[-1])])
-    if VARIANT == "amd":
-        swap_in_directml()
     STAMP.write_text(digest)
     done(t0)
-
-
-def directml_pin() -> str:
-    """``onnxruntime-directml==<version>`` as requirements-amd.txt pins it."""
-    found = re.search(rf"^{DIRECTML}==\S+", (ROOT / "requirements-amd.txt").read_text(),
-                      re.MULTILINE)
-    if not found:
-        sys.exit(f"ERROR: requirements-amd.txt pins no {DIRECTML}==<version>")
-    return found.group(0)
-
-
-def swap_in_directml() -> None:
-    """Leave onnxruntime-directml alone in the venv.
-
-    vieneu depends on the CPU ``onnxruntime``, so pip installs it beside the
-    DirectML build, and both write the same ``onnxruntime`` package: whichever
-    went in last wins file by file. Removing both and putting DirectML back
-    without its dependencies leaves one consistent copy, with DirectML in it.
-    """
-    run([str(PY), "-m", "pip", "uninstall", "--yes", "--quiet", "onnxruntime", DIRECTML])
-    run([str(PY), "-m", "pip", "install", "--quiet", "--no-deps", directml_pin()])
-    run([str(PY), "-c", "import onnxruntime as o, sys; "
-         "sys.exit('DirectML missing' if 'DmlExecutionProvider' not in "
-         "o.get_available_providers() else 0)"])
 
 
 def ensure_native(required: bool = False) -> None:
@@ -182,8 +128,6 @@ def ensure_native(required: bool = False) -> None:
     Without it the app reads with the ONNX engine, at half the speed, so a missing
     cargo stops only a build that is going to be shipped (``required``).
     """
-    if VARIANT != "cpu":
-        return
     sources = sorted(p for p in [*NATIVE.glob("*.toml"), NATIVE / "Cargo.lock",
                                  *NATIVE.glob("src/**/*.rs")])
     digest = hashlib.sha256(b"".join(p.read_bytes() for p in sources)).hexdigest()
@@ -205,30 +149,17 @@ def ensure_native(required: bool = False) -> None:
 
 
 def engine_kinds() -> tuple[str, ...]:
-    """The engines this variant's venv can read with, as ``VOICE_TTS_ENGINE`` names them."""
-    has_rust = VARIANT == "cpu" and (VENV / ".native-sha256").exists()
-    return ("rust", "onnx") if has_rust else ("onnx",)
-
-
-def model_parts() -> tuple[str, tuple[str, ...]]:
-    """The backbone subfolder and the Hub repos this variant's engine loads.
-
-    The CUDA engine reads the PyTorch weights (``update``) and the PyTorch codec;
-    the ONNX engines - CPU and DirectML - read the ONNX graphs and the ONNX codec.
-    """
-    if VARIANT == "nvidia":
-        return "update", (MODEL_REPOS[0], "models--OpenMOSS-Team--MOSS-Audio-Tokenizer-Nano")
-    return ONNX_SUBFOLDER, MODEL_REPOS
+    """The engines the venv can read with, as ``VOICE_TTS_ENGINE`` names them."""
+    return ("rust", "onnx") if (VENV / ".native-sha256").exists() else ("onnx",)
 
 
 def ensure_model() -> None:
     """Pull the weights now, so the first launch is not a silent 30 s wait."""
-    subfolder, repos = model_parts()
-    backbone = HF_HUB / repos[0] / "snapshots"
-    wanted = [subfolder] + ([RUST_MODEL] if "rust" in engine_kinds() else [])
+    backbone = HF_HUB / MODEL_REPOS[0] / "snapshots"
+    wanted = [ONNX_SUBFOLDER] + ([RUST_MODEL] if "rust" in engine_kinds() else [])
     graphs = backbone.is_dir() and any(all((s / part).exists() for part in wanted)
                                        for s in backbone.iterdir())
-    if graphs and all((HF_HUB / repo).is_dir() for repo in repos):
+    if graphs and all((HF_HUB / repo).is_dir() for repo in MODEL_REPOS):
         print("  model ... cached", flush=True)
         return
     t0 = step("model (first download, this takes a while)")
@@ -239,7 +170,7 @@ def ensure_model() -> None:
 
 
 def setup(server_only: bool = False, shipping: bool = False) -> None:
-    print(f"Voice TTS build ({VARIANT}" + (", server only)" if server_only else ")"), flush=True)
+    print("Voice TTS build" + (" (server only)" if server_only else ""), flush=True)
     ensure_venv()
     ensure_deps(server_only)
     ensure_native(required=shipping)
@@ -265,7 +196,7 @@ def stage_model() -> Path:
         (out / "refs").mkdir(parents=True)
         (out / "refs" / "main").write_text(revision)
         # The other precision's graphs, left from an earlier build, stay behind,
-        # and so do the CUDA engine's weights a GPU variant put in the same cache.
+        # and so does the rest of STAGE_SKIP.
         shutil.copytree(src / "snapshots" / revision, out / "snapshots" / revision,
                         ignore=shutil.ignore_patterns(*STAGE_SKIP))
     return MODEL_STAGE
@@ -361,185 +292,31 @@ def find_makensis() -> str:
     return found
 
 
-# The nvidia installer ships a Python of its own instead of a frozen bundle:
-# torch cu128 is ~3.3 GB, past what NSIS and a GitHub Release file can hold, so
-# the installer fetches it with pip at install time. The embeddable zip's SHA256
-# was taken from the file whose MD5 matched python.org's published one.
-EMBED_PYTHON = ("https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip",
-                "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3")
-PIP_PIN = "pip==26.3"
-# Downloads kept between builds; outside build/ and dist/, which --clean wipes.
-BUILD_CACHE = ROOT / ".build-cache"
-NVIDIA_STAGE = ROOT / "dist" / "VoiceTTS-nvidia"
-
-
-def load_tool_install():
-    """docs/scripts/tool-install.py as a module: its file list and exe resource writer."""
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("tool_install", ROOT / "docs/scripts/tool-install.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def fetch(url: str, sha256: str) -> Path:
-    """``url`` in BUILD_CACHE, downloaded once and checked against ``sha256``."""
-    import urllib.request
-
-    path = BUILD_CACHE / url.rsplit("/", 1)[-1]
-    if not path.exists() or hashlib.sha256(path.read_bytes()).hexdigest() != sha256:
-        BUILD_CACHE.mkdir(exist_ok=True)
-        with urllib.request.urlopen(url, timeout=120) as resp:
-            data = resp.read()
-        got = hashlib.sha256(data).hexdigest()
-        if got != sha256:
-            sys.exit(f"ERROR: {url} has SHA256 {got}, expected {sha256}")
-        path.write_bytes(data)
-    return path
-
-
-def pth_lines() -> list[str]:
-    """The embedded Python's search path: its own stdlib, its site-packages, the app.
-
-    An embeddable Python reads only what python312._pth lists - not even the
-    running script's folder - so the app's folder goes in here, and ``import
-    site`` turns on site-packages for what pip installs.
-    """
-    return ["python312.zip", ".", r"Lib\site-packages", r"..\app", "import site"]
-
-
-def stage_nvidia() -> Path:
-    """Lay out ``dist/VoiceTTS-nvidia``: the embeddable Python, its launcher, the app.
-
-    python/            Python 3.12 embeddable, python312._pth pointing at ../app
-    python/VoiceTTS.exe  its pythonw.exe under the app's name, version and icon
-    python/pip-*.whl   pip, run straight from the wheel by the installer
-    app/               the app's sources, web/ and the requirements chain
-    """
-    import zipfile
-
-    tool_install = load_tool_install()
-    sys.path.insert(0, str(ROOT))
-    import cli
-
-    if NVIDIA_STAGE.exists():
-        shutil.rmtree(NVIDIA_STAGE)
-    python, app_dir = NVIDIA_STAGE / "python", NVIDIA_STAGE / "app"
-    with zipfile.ZipFile(fetch(*EMBED_PYTHON)) as zf:
-        zf.extractall(python)
-    (python / "python312._pth").write_bytes(("\r\n".join(pth_lines()) + "\r\n").encode("ascii"))
-
-    run([sys.executable, "-m", "pip", "download", "--quiet", "--no-deps", "--dest",
-         str(BUILD_CACHE), PIP_PIN])
-    wheel = BUILD_CACHE / f"pip-{PIP_PIN.split('==')[1]}-py3-none-any.whl"
-    shutil.copy2(wheel, python / wheel.name)
-    build_sdist_wheels(python / "wheels")
-
-    app_dir.mkdir()
-    for name in (*tool_install.APP_FILES, "requirements-nvidia.txt"):
-        shutil.copy2(ROOT / name, app_dir / name)
-    for name in tool_install.APP_DIRS:
-        shutil.copytree(ROOT / name, app_dir / name)
-
-    launcher = python / "VoiceTTS.exe"
-    shutil.copy2(python / "pythonw.exe", launcher)
-    tool_install.set_exe_resources(launcher, cli.__version__, nvidia_icon(), launcher.name)
-    return NVIDIA_STAGE
-
-
-def build_sdist_wheels(dest: Path) -> list[str]:
-    """Wheels, in ``dest``, for every package of the nvidia requirements that
-    PyPI has only as source; the installer's pip takes them from there.
-
-    Building a source package needs setuptools in an isolated environment, and
-    an embeddable Python ignores the PYTHONPATH pip points that environment
-    with - so the installed Python cannot build one (proxy_tools, which
-    pywebview needs, failed exactly so). This Python resolves the same set, so
-    it has to be the 3.12 the installer ships.
-    """
-    import json
-    import tempfile
-
-    if sys.version_info[:2] != (3, 12):
-        sys.exit("ERROR: run this with Python 3.12, the version the nvidia build ships")
-    dest.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as tmp:
-        report = Path(tmp) / "report.json"
-        run([sys.executable, "-m", "pip", "install", "--quiet", "--dry-run", "--ignore-installed",
-             "--report", str(report), "-r", str(ROOT / "requirements-nvidia.txt")])
-        resolved = json.loads(report.read_text(encoding="utf-8"))["install"]
-    sdists = [f"{p['metadata']['name']}=={p['metadata']['version']}" for p in resolved
-              if not p["download_info"]["url"].endswith(".whl")]
-    if sdists:
-        run([sys.executable, "-m", "pip", "wheel", "--quiet", "--no-deps", "--wheel-dir",
-             str(dest), *sdists])
-    print(f"  wheels built from source: {', '.join(sdists) or 'none'}", flush=True)
-    return sdists
-
-
-def nvidia_icon() -> Path:
-    """The app icon for the nvidia build, drawn with the Python running this
-    script (it needs Pillow): that build has no venv of its own to draw it with."""
-    BUILD_CACHE.mkdir(exist_ok=True)
-    ico = BUILD_CACHE / "voice-tts.ico"
-    run([sys.executable, "-c", "import sys, icon; icon.save_ico(sys.argv[1])", str(ico)])
-    return ico
-
-
-def setup_name(variant: str, version: str) -> str:
-    """The installer file a variant's --installer writes into dist/."""
-    return f"VoiceTTS-{variant}-{version}-setup.exe"
+def setup_name(version: str) -> str:
+    """The file --installer writes into dist/."""
+    return f"VoiceTTS-{version}-setup.exe"
 
 
 def installer() -> Path:
-    """Wrap the variant's build in ``dist/VoiceTTS-<variant>-<version>-setup.exe``."""
+    """Wrap the desktop build in ``dist/VoiceTTS-<version>-setup.exe``."""
     sys.path.insert(0, str(ROOT))
     import cli
 
-    if VARIANT == "cpu":
-        src = exe_path(False).parent
-        icon = EXE_ICON
-        run([str(PY), "-c", "import sys, icon; icon.save_ico(sys.argv[1])", str(icon)])
-        extra = []
-    elif VARIANT == "nvidia":
-        src, icon = NVIDIA_STAGE, nvidia_icon()
-        wheels = sorted((src / "python").glob("pip-*.whl"))
-        if not wheels:
-            sys.exit(f"ERROR: {src} has no pip wheel - run --package --variant nvidia first")
-        extra = [f"/DPIPWHL={wheels[-1].name}"]
-    else:
-        sys.exit(f"ERROR: there is no installer for the {VARIANT} variant")
+    src = exe_path(False).parent
     if not src.exists():
         sys.exit(f"ERROR: {src} is missing - run --package first")
-    out = ROOT / "dist" / setup_name(VARIANT, cli.__version__)
+    run([str(PY), "-c", "import sys, icon; icon.save_ico(sys.argv[1])", str(EXE_ICON)])
+    out = ROOT / "dist" / setup_name(cli.__version__)
     t0 = step("installer (NSIS)")
     # The .nsi is UTF-8 without a BOM; makensis would read it as ANSI.
-    run([find_makensis(), "/V2", "/INPUTCHARSET", "UTF8", f"/DVARIANT={VARIANT}",
-         f"/DVERSION={cli.__version__}", f"/DSRC={src}", f"/DICON={icon}", *extra,
-         f"/DOUT={out}", str(NSI)])
+    run([find_makensis(), "/V2", "/INPUTCHARSET", "UTF8", f"/DVERSION={cli.__version__}",
+         f"/DSRC={src}", f"/DICON={EXE_ICON}", f"/DOUT={out}", str(NSI)])
     done(t0)
     print(f"\n{out}  ({out.stat().st_size / 1e6:.0f} MB)")
     return out
 
 
-def installed_command(target: Path) -> tuple[list[str], bool]:
-    """How to start what an installer put in ``target``, and whether it runs offline.
-
-    The cpu build is a frozen exe with the model inside. The nvidia build is a
-    Python of its own that runs the app's sources, with the model in the user's
-    HuggingFace cache - fetched on the first start.
-    """
-    frozen = target / "VoiceTTS.exe"
-    if frozen.exists():
-        return [str(frozen)], True
-    launcher = target / "python" / "VoiceTTS.exe"
-    if launcher.exists():
-        return [str(launcher), str(target / "app" / "cli.py")], False
-    sys.exit(f"ERROR: the installer put no VoiceTTS.exe in {target}")
-
-
-def smoke_installer(setup_exe: Path, device: str | None = None) -> int:
+def smoke_installer(setup_exe: Path) -> int:
     """Install ``setup_exe`` silently into a temp dir, smoke-test it, uninstall it.
 
     That is what a user gets: the installed app runs, and the uninstaller
@@ -551,23 +328,13 @@ def smoke_installer(setup_exe: Path, device: str | None = None) -> int:
     # NSIS wants /D last and unquoted, even with spaces in it - hence one string.
     try:
         subprocess.run(f'"{setup_exe.resolve()}" /S /D={target}', check=True)
-    except subprocess.CalledProcessError:
-        # The nvidia installer runs pip; its log says why that failed.
-        pip_log = target / "pip-install.log"
-        if pip_log.exists():
-            print(pip_log.read_text(encoding="utf-8", errors="replace")[-4000:], flush=True)
-        # It registers itself before pip runs: take that back off the machine.
-        if (target / "uninstall.exe").exists():
-            subprocess.run(f'"{target / "uninstall.exe"}" /S _?={target}')
-        raise
     except OSError as exc:
         # 740: the installer asks for admin, which CreateProcess cannot grant.
         if getattr(exc, "winerror", None) == 740:
             sys.exit("ERROR: the installer needs admin - run this from an elevated terminal")
         raise
-    command, offline = installed_command(target)
     print(f"installer: installed into {target}", flush=True)
-    code = smoke(command, device=device, offline=offline)
+    code = smoke([str(target / "VoiceTTS.exe")])
     # _?= runs the uninstaller in place and waits for it, instead of it copying
     # itself to %TEMP% and returning at once; it then cannot delete itself.
     # Unquoted and last, like /D: NSIS takes the rest of the line as the path.
@@ -581,12 +348,11 @@ def smoke_installer(setup_exe: Path, device: str | None = None) -> int:
     return code
 
 
-def smoke(command: list[str], device: str | None = None, offline: bool = True) -> int:
+def smoke(command: list[str]) -> int:
     """Run a packaged build as a server and have it read one sentence.
 
-    This is the check a release ships on: the build starts - with no network
-    when its model is inside (``offline``) - the model loads, on ``device`` when
-    one is named, and the audio it returns is speech-length and not silence.
+    This is the check a release ships on: the build starts with no network, its model
+    loads in the Rust engine, and the audio it returns is speech-length and not silence.
     The CLI side is ``cli.py`` from this checkout, standard library only.
     """
     import json
@@ -603,29 +369,20 @@ def smoke(command: list[str], device: str | None = None, offline: bool = True) -
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
-    env = dict(os.environ)
-    if offline:
-        env["HF_HUB_OFFLINE"] = "1"
-    if device:
-        env["VOICE_TTS_DEVICE"] = device
+    env = {**os.environ, "HF_HUB_OFFLINE": "1"}
     log = tempfile.TemporaryFile()
     proc = subprocess.Popen([*command, "serve", "--port", str(port), "--log-level", "warning"],
                             env=env, stdout=log, stderr=subprocess.STDOUT)
     print(f"smoke: {Path(command[0]).name} serving on {url} (pid {proc.pid})", flush=True)
     passed = False
     try:
-        # A build that downloads its model first may take a while longer.
-        if cli.main(["status", "--server", url, "--wait", "600" if offline else "1800"]) != 0:
+        if cli.main(["status", "--server", url, "--wait", "600"]) != 0:
             raise SystemExit("ERROR: the build never reported ready")
         with urllib.request.urlopen(f"{url}/api/status", timeout=30) as resp:
-            state = json.load(resp)
-        ran_on, kind = state.get("device"), state.get("engine")
-        print(f"smoke: {kind or 'pytorch'} engine on {ran_on}", flush=True)
-        if device and ran_on != device:
-            raise SystemExit(f"ERROR: asked for {device}, the engine runs on {ran_on}")
-        # A build with the model inside has the Rust engine; reading without it would
-        # only be slower, so nothing else would show that it is missing.
-        if offline and kind != "rust":
+            kind = json.load(resp).get("engine")
+        # Reading without the Rust engine would only be slower, so nothing else would
+        # show that the build lacks it.
+        if kind != "rust":
             raise SystemExit(f"ERROR: the build reads with {kind}, not with the Rust engine")
         out = ROOT / "out" / "package-smoke.wav"
         out.parent.mkdir(exist_ok=True)
@@ -697,32 +454,16 @@ def main() -> int:
                       help="print that version's CHANGELOG.md section and stop")
     ap.add_argument("--server-only", action="store_true",
                     help="with --setup/--package: server + CLI only, no window or tray")
-    ap.add_argument("--device", choices=["cpu", "cuda", "dml"],
-                    help="with --smoke/--smoke-installer: run the engine there and fail "
-                         "unless it does")
-    ap.add_argument("--variant", choices=list(VARIANTS), default="cpu",
-                    help="engine build: cpu (default), nvidia (CUDA) or amd (DirectML); "
-                         "each has its own venv")
     args = ap.parse_args()
-    if args.server_only and args.variant != "cpu":
-        ap.error("--server-only is the CPU server; it takes no --variant")
-    use_variant(args.variant)
-
     if args.release_notes:
         return release_notes(args.release_notes)
     if args.smoke:
-        return smoke([str(args.smoke.resolve())], device=args.device)
+        return smoke([str(args.smoke.resolve())])
     if args.smoke_installer:
-        return smoke_installer(args.smoke_installer, device=args.device)
+        return smoke_installer(args.smoke_installer)
     if args.installer:
         installer()
         return 0
-    if args.package and VARIANT == "nvidia":
-        # Nothing frozen and no model inside: no venv to set up for it either.
-        print(f"\n{stage_nvidia()}  (torch and the model come at install / first start)")
-        return 0
-    if args.package and VARIANT == "amd":
-        sys.exit("ERROR: the amd variant is for trying DirectML out; it has no package")
     setup(args.server_only, shipping=args.package)
     if args.setup:
         return 0

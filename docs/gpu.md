@@ -1,5 +1,12 @@
 # Running on a GPU
 
+**A record: the GPU builds were dropped after 0.12.** For one listener the Rust engine on
+the CPU reads twice as fast as CUDA did (RTF 0.16 against 0.33, side by side on the machine
+below), starts in 1 s instead of 15-60 and takes a quarter of the disk (`docs/rust-engine.md`).
+What was given up: a whole 82 s file took CUDA 1.3 s and takes the CPU 14, and eight
+listeners at once each stayed at 3x real time. The commit that removed the code, "drop the GPU
+builds", brings it back when reverted. The rest of this page is as it was.
+
 Voice TTS ships in three Windows builds that differ only in where the engine runs:
 
 | Build | Engine | Runtime |
