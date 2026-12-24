@@ -1,0 +1,36 @@
+[package]
+name = "vieneu-native"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "The VieNeu-TTS v3 Turbo model on the CPU, for voice-tts"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "vieneu_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+# One wheel for every Python from 3.12 on.
+pyo3 = { version = "0.30", features = ["abi3-py312"] }
+rand = "0.8"
+# What the vendored files need, at the versions their own Cargo.lock had.
+candle-core = { version = "0.11.1", default-features = false }
+candle-nn = { version = "0.11.1", default-features = false }
+half = { version = "2.7", features = ["num-traits"] }
+safetensors = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+
+[features]
+# Named by the vendored files; this crate runs on the CPU only.
+cuda = []
+metal = []
+accelerate = []
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

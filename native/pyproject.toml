@@ -1,0 +1,13 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "vieneu-native"
+description = "The VieNeu-TTS v3 Turbo model on the CPU, for voice-tts"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+dynamic = ["version"]
+
+[tool.maturin]
+features = ["pyo3/extension-module"]
