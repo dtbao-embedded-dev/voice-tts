@@ -1521,6 +1521,27 @@ def check_presets() -> None:
           "eight more voices")
 
 
+def check_short_questions() -> None:
+    """A question of fewer than five words is still a question when the model gets it."""
+    from vieneu import v3turbo
+    from vieneu_utils import phonemize_text
+
+    def phonemes(text: str) -> list[str]:
+        chunks, _ = phonemize_text.normalize_to_chunks_v3_with_gaps(text, max_chars=256)
+        return [v3turbo._phonemize(chunk, None) for chunk in chunks]
+
+    statements = ["Đúng rồi.", "Ồ!", "Một hai", "Hỏi gì? Không có gì.", "Hôm nay trời đẹp quá.",
+                  "[cười] Vui quá.", "Anh hỏi \"sao?\" rồi đi."]
+    before = [phonemes(text) for text in statements]
+    app.keep_short_questions()
+    app.keep_short_questions()
+    for text in ("Thật không?", "Sao?!", "Đi đâu? Làm gì?", "[cười] Thật không?",
+                 "Bạn có khoẻ không vậy?"):
+        assert phonemes(text)[-1].endswith("?"), (text, phonemes(text))
+    assert [phonemes(text) for text in statements] == before, "a statement changed"
+    print("short questions: they keep their question mark, statements are as before")
+
+
 def check_engine_threads() -> None:
     """VOICE_TTS_THREADS sets the engine's CPU threads; unset, the engine picks."""
     import types
@@ -1926,6 +1947,7 @@ def run_checks() -> int:
     check_terms()
     check_hostile_text()
     check_presets()
+    check_short_questions()
     check_engine_threads()
     check_model_precision()
     check_build_variants()

@@ -10,12 +10,14 @@ The UI is a web view hosted in a native window; this module is the HTTP backend
 
 from __future__ import annotations
 
+import functools
 import gc
 import hmac
 import io
 import itertools
 import math
 import os
+import re
 import socket
 import sys
 import threading
@@ -277,10 +279,46 @@ def onnx_sessions_on(device: str):
         ort.InferenceSession = plain
 
 
+_ASKED = re.compile(r"\?[\s!?.…\"'”’»)]*$")
+
+
+def _keep_question(change):
+    """Wrap a text or phoneme step so a text that ends in "?" still does afterwards.
+
+    :param change: function of a text (and anything else) that returns its text form.
+    :return: the wrapped function; texts that do not end in a question are untouched.
+    """
+    @functools.wraps(change)
+    def kept(text, *args, **kwargs):
+        out = change(text, *args, **kwargs)
+        if out.endswith(".") and _ASKED.search(text):
+            return out[:-1] + "?"
+        return out
+    kept.keeps_question = True
+    return kept
+
+
+def keep_short_questions() -> None:
+    """Let a question of fewer than five words reach the model with its "?".
+
+    sea-g2p ends every such sentence in ".", so "Thật không?" was read as a statement.
+    It does so once when the text is cut into chunks and once more on the phonemes, and
+    both steps are wrapped. Call it before the first reading; calling it again does nothing.
+    """
+    from vieneu import v3turbo
+    from vieneu_utils import phonemize_text
+
+    for module, name in ((phonemize_text, "punc_norm"), (v3turbo, "_phonemize")):
+        step = getattr(module, name)
+        if not hasattr(step, "keeps_question"):
+            setattr(module, name, _keep_question(step))
+
+
 def _load_engine():
     global _device
     from vieneu import Vieneu
 
+    keep_short_questions()
     device = pick_device(ENGINE_DEVICE)
     slots = streams_for(device)
     if device == "cuda":
