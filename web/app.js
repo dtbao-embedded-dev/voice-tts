@@ -616,8 +616,9 @@ function audio() {
 // `sentences` are the text's, `segments` [{i, start, end}] where each one read
 // so far sits on the tape - from the sentence the reading started at. `source`,
 // `voice`, `speed` and `pronunciation` are what it was read with, for the
-// history; `saved` once it is there.
-const tape = { key: '', rate: 48000, chunks: [], starts: [], length: 0, complete: false,
+// history; `saved` once it is there. `quiet` is how many samples at its end are
+// silence.
+const tape = { key: '', rate: 48000, chunks: [], starts: [], length: 0, quiet: 0, complete: false,
   sentences: [], segments: [], first: 0, saved: false };
 // True while the backend is still sending this tape.
 let synthesizing = false;
@@ -636,7 +637,7 @@ function tapeValid() {
 }
 
 function resetTape(key, rate = 48000) {
-  Object.assign(tape, { key, rate, chunks: [], starts: [], length: 0, complete: false,
+  Object.assign(tape, { key, rate, chunks: [], starts: [], length: 0, quiet: 0, complete: false,
     sentences: [], segments: [], first: 0, saved: false });
 }
 
@@ -644,6 +645,8 @@ function appendTape(pcm) {
   tape.starts.push(tape.length);
   tape.chunks.push(pcm);
   tape.length += pcm.length;
+  const { tail } = VoiceText.quietEdges(pcm, tape.rate);
+  tape.quiet = tail === pcm.length ? tape.quiet + tail : tail;
 }
 
 // `n` samples from `from`, as the float32 an AudioBuffer takes.
@@ -774,9 +777,12 @@ function stop() {
   render();
 }
 
-// One sentence through the backend onto the tape. Answers null when it all
-// arrived, or why it did not: an error message, or "aborted" once stopped.
-async function streamSentence(sentence, seg, myRun) {
+// One sentence through the backend onto the tape, `gap` seconds of silence after
+// the one before it. The engine leaves 0.2-0.5 s there itself, a different length
+// each time, so the start is held back until its own silence is known and only
+// what is missing is added; that belongs to the sentence before. Answers null when
+// it all arrived, or why it did not: an error message, or "aborted" once stopped.
+async function streamSentence(sentence, seg, gap, myRun) {
   let res;
   try {
     res = await fetch('/api/tts/stream', {
@@ -796,6 +802,18 @@ async function streamSentence(sentence, seg, myRun) {
   tape.rate = Number(res.headers.get('X-Sample-Rate')) || 48000;
   const reader = res.body.getReader();
   let tail = new Uint8Array(0);
+  let held = [], lead = 0;   // the quiet start not on the tape yet; null once it is
+  const release = (pad) => {
+    if (pad > 0) {
+      appendTape(new Int16Array(pad));
+      const before = tape.segments[tape.segments.indexOf(seg) - 1];
+      if (before) before.end = tape.length;
+      seg.start = tape.length;
+    }
+    held.forEach(appendTape);
+    held = null;
+    seg.end = tape.length;
+  };
   try {
     for (;;) {
       const { done, value } = await reader.read();
@@ -817,11 +835,21 @@ async function streamSentence(sentence, seg, myRun) {
       for (let i = 0; i < samples.length; i++) {
         pcm[i] = Math.max(-1, Math.min(1, samples[i])) * 32767;
       }
-      appendTape(pcm);
-      seg.end = tape.length;
+      if (held) {
+        held.push(pcm);
+        const quiet = VoiceText.quietEdges(pcm, tape.rate).lead;
+        lead += quiet;
+        const missing = Math.round(gap * tape.rate) - tape.quiet - lead;
+        if (missing > 0 && quiet === pcm.length) continue;   // no sound yet
+        release(missing);
+      } else {
+        appendTape(pcm);
+        seg.end = tape.length;
+      }
       pump();
       render();
     }
+    if (held) release(0);   // silence only
   } catch (err) {
     if (myRun !== run || err.name === 'AbortError') return 'aborted';
     return 'Luồng âm thanh bị ngắt';
@@ -853,7 +881,9 @@ async function read(from = 0) {
   for (let i = tape.first; i < sentences.length; i++) {
     const seg = { i, start: tape.length, end: tape.length };
     tape.segments.push(seg);
-    failure = await streamSentence(sentences[i].text, seg, myRun);
+    const gap = i === tape.first ? 0
+      : VoiceText.pauseSeconds(tape.source.slice(sentences[i - 1].end, sentences[i].start), speed);
+    failure = await streamSentence(sentences[i].text, seg, gap, myRun);
     if (failure === 'aborted') return;   // stopped or superseded: owns nothing now
     if (seg.end === seg.start) tape.segments.pop();   // nothing came back for it
     if (failure) break;

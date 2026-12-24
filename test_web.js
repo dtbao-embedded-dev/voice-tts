@@ -109,6 +109,24 @@ function checkMicProblem() {
   console.log('mic: no device, no permission, busy and anything else say so apart');
 }
 
+function checkPauses() {
+  const { quietEdges, pauseSeconds } = text;
+  const rate = 1000;   // a window is then 10 samples
+  const pcm = (...runs) => Int16Array.from(runs.flatMap(([n, v]) => Array(n).fill(v)));
+  assert.deepEqual(quietEdges(pcm([100, 0], [50, 5000], [200, 20]), rate), { lead: 100, tail: 200 });
+  assert.deepEqual(quietEdges(pcm([50, -5000]), rate), { lead: 0, tail: 0 }, 'negative is sound too');
+  assert.deepEqual(quietEdges(pcm([57, 3]), rate), { lead: 57, tail: 57 }, 'all quiet');
+  assert.deepEqual(quietEdges(pcm([4, 9000]), rate), { lead: 0, tail: 0 }, 'under one window');
+  assert.deepEqual(quietEdges(new Int16Array(0), rate), { lead: 0, tail: 0 });
+
+  assert.equal(pauseSeconds(' ', 1), 0.5);
+  assert.equal(pauseSeconds('\n', 1), 0.7);
+  assert.equal(pauseSeconds('\n\n  ', 2), 0.35);
+  assert.equal(pauseSeconds('', 0.5), 1);
+  console.log('pauses: the quiet ends of a sentence, 0.5 s between two, 0.7 s at a line break');
+}
+
+checkPauses();
 checkStripMarkdown();
 checkDecode();
 checkSplit();

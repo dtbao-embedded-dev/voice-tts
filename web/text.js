@@ -136,6 +136,31 @@
     return out;
   }
 
+  // The silence between two sentences, in seconds, given the text between them.
+  // The engine's own figures for one reading (V3_GAP_SILENCE in vieneu); like
+  // the speech, they shrink as the speed goes up.
+  function pauseSeconds(between, speed) {
+    return (between.includes('\n') ? 0.7 : 0.5) / speed;
+  }
+
+  // How many samples of 16-bit `pcm` are quiet before its first sound and after
+  // its last one. Quiet is what the engine calls so: a 10 ms window averaging
+  // under -45 dB. All quiet: both are the whole length.
+  function quietEdges(pcm, rate) {
+    const QUIET = 32767 * 10 ** (-45 / 20);
+    const size = Math.max(1, Math.round(rate / 100));
+    const loud = (from, to) => {
+      let sum = 0;
+      for (let i = from; i < to; i++) sum += Math.abs(pcm[i]);
+      return sum > QUIET * (to - from);
+    };
+    let lead = 0, tail = 0;
+    while (lead < pcm.length && !loud(lead, Math.min(lead + size, pcm.length))) lead += size;
+    if (lead >= pcm.length) return { lead: pcm.length, tail: pcm.length };
+    while (!loud(Math.max(0, pcm.length - tail - size), pcm.length - tail)) tail += size;
+    return { lead, tail };
+  }
+
   // What to tell the user when getUserMedia fails, by the error's name. The
   // names are the browser's own; DevicesNotFoundError and TrackStartError are
   // older Chromium spellings of NotFoundError and NotReadableError.
@@ -155,7 +180,8 @@
     return cause ? MIC_PROBLEMS[cause] : `Không mở được micro (${name || 'lỗi không rõ'}).`;
   }
 
-  const api = { stripMarkdown, decodeFile, splitSentences, micProblem };
+  const api = { stripMarkdown, decodeFile, splitSentences, pauseSeconds, quietEdges,
+    micProblem };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.VoiceText = api;
 })(this);

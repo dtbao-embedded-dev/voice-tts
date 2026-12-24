@@ -17,6 +17,9 @@ the release before it builds.
 
 ### Fixed
 
+- The window left a different silence after every sentence, 0.2 to 0.5 s and the same
+  between two paragraphs. It is now 0.5 s, 0.7 s at a line break, shorter at a higher
+  speed: what the engine leaves when it reads the text in one go.
 - A question of fewer than five words ("Thật không?") was read as a statement: the text
   step replaced its question mark with a full stop.
 - About 40 readings waiting at once froze the server for good: the waiting ones held
