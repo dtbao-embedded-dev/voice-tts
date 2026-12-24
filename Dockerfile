@@ -6,6 +6,15 @@
 # volume (needs internet once), later starts load it from there. The user's
 # lexicon and cloned voices live in the /data/app volume, so a rebuild keeps them.
 
+# The Rust engine, as a wheel. Debian of the stage below or older: a wheel built against
+# a newer glibc would not load there.
+FROM rust:1.94-slim-bookworm AS native
+RUN apt-get update && apt-get install -y --no-install-recommends python3-venv \
+    && python3 -m venv /maturin && /maturin/bin/pip install --no-cache-dir "maturin>=1.9,<2"
+COPY native /native
+RUN /maturin/bin/maturin build --release --compatibility linux \
+        --manifest-path /native/Cargo.toml --out /wheels
+
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
@@ -20,6 +29,8 @@ WORKDIR /app
 # Dependencies first, so a code change does not reinstall them.
 COPY requirements.txt .
 RUN pip install -r requirements.txt
+COPY --from=native /wheels /tmp/wheels
+RUN pip install --no-deps /tmp/wheels/*.whl
 
 COPY app.py cli.py clones.py icon.py lexicon.py presets.py presets.json respell.py rust_engine.py ./
 COPY web ./web

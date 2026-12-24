@@ -37,7 +37,7 @@ Desktop app that reads mixed Vietnamese/English text aloud, powered by
 
 Every way ships or downloads the same model. The Windows installer and the Linux
 binary carry it inside and never touch the network; Docker and a source install
-download it once (475 MB of fp32 graphs plus the codec) on the first start.
+download it once (188 MB) on the first start.
 
 ### Read text in the window
 
@@ -155,9 +155,12 @@ full table and the exit codes.
 python docs/scripts/tool-build.py
 ```
 
-That creates `.venv`, installs `requirements-desktop.txt`, downloads the model into the
+That creates `.venv`, installs `requirements-desktop.txt`, builds the Rust engine
+(`native/`, two to three minutes the first time), downloads the model into the
 HuggingFace cache and launches the app. Every step is skipped when it is already
-done, so later runs start in seconds.
+done, so later runs start in seconds. Building the engine needs
+[Rust](https://rustup.rs); without it the app still runs, on the ONNX engine at half the
+speed, and only `--package` insists.
 
 | Command | What it does |
 | --- | --- |
@@ -202,7 +205,8 @@ Python's `pythonw.exe` copied into the venv's `Scripts` with the app's name, ico
 and version, so Task Manager and Startup apps list *Voice TTS*, not *Python*;
 should it fail to build, the shortcuts use `pythonw.exe` and say so. A Python
 upgrade leaves it pointing at the old DLLs: re-run the install. Re-running updates the app
-files in place and reinstalls packages only when the requirements changed;
+files in place, reinstalls packages only when the requirements changed and rebuilds the
+Rust engine (skipped where Rust is not installed) only when its source did;
 `--prefix DIR` installs elsewhere. Uninstall removes the folder, the shortcuts and
 the `PATH` entry, and leaves the HuggingFace model cache alone.
 
@@ -598,7 +602,8 @@ docker compose up -d --build
 docker compose logs -f            # first start downloads the model, ~30 s on a LAN
 ```
 
-The image (`python:3.12-slim`, ~1 GB) runs `serve --host 0.0.0.0 --port 8760` as an
+The build compiles the Rust engine in a stage of its own, so the host needs no Rust; the
+first one takes some minutes. The image (`python:3.12-slim`, ~1 GB) runs `serve --host 0.0.0.0 --port 8760` as an
 unprivileged user. The model lives in the `voice-tts-hf` volume, so rebuilds and
 reinstalls do not download it again. `restart: unless-stopped` brings it back after
 a reboot; the healthcheck turns `healthy` once the model is ready. `.env` holds
@@ -685,7 +690,8 @@ carries on without one: the window closes as before, `serve` keeps serving.
 - **The packaged desktop build is a folder** (`dist/VoiceTTS/`; the NSIS
   installer around it, `VoiceTTS-windows-x64-setup.exe`, is 397 MB in v0.8.0 with
   the fp32 graphs, against ~330 MB with int8 before, and the one-file Linux binary
-  is 550 MB): the runtime, the web view, the tray icon and both
+  is 550 MB; the Rust engine's own model file has since added 188 MB, and the ONNX graphs
+  stay for `VOICE_TTS_ENGINE=onnx` and for cloning): the runtime, the web view, the tray icon and both
   model repos (backbone + audio codec) are inside, and `VoiceTTS.exe` takes the same
   subcommands as `app.py` (`VoiceTTS.exe serve --tray`, say) - but, being windowed,
   it prints nothing; the CLI is the installed `voice-tts`. It points `HF_HOME` at its

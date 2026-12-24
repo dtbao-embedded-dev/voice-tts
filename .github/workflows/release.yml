@@ -67,7 +67,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/huggingface/hub
-          key: hf-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
+          key: hf-${{ runner.os }}-${{ hashFiles('requirements.txt', 'rust_engine.py') }}
 
       - name: Pillow for the nvidia launcher's icon
         if: contains(matrix.flags, 'nvidia')

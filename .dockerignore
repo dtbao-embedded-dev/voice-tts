@@ -10,3 +10,5 @@
 !respell.py
 !requirements.txt
 !web/
+!native/
+native/target

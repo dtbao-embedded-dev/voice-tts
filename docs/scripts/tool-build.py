@@ -83,6 +83,9 @@ HF_HUB = Path(os.environ.get("HF_HOME", Path.home() / ".cache/huggingface")) / "
 # only this one is fetched-for and shipped. test_cli.py keeps the two in step.
 ONNX_SUBFOLDER = "onnx_update"
 ONNX_OTHER = "onnx_int8"
+# The Rust engine: its crate, and the model file rust_engine.MODEL_FILE names.
+NATIVE = ROOT / "native"
+RUST_MODEL = "gguf/vieneu-v3-turbo-q8_0.gguf"
 # What the bundled (ONNX) build leaves out of the backbone snapshot: the other
 # precision's graphs, and `update/` - the PyTorch weights the nvidia variant
 # downloads into the same cache, 237 MB the CPU engine never reads.
@@ -90,7 +93,7 @@ STAGE_SKIP = (ONNX_OTHER, "update")
 NSI = ROOT / "docs" / "scripts" / "voice-tts.nsi"
 
 # PyInstaller cannot see these through vieneu's lazy imports.
-COLLECT = ["vieneu", "onnxruntime", "sea_g2p", "kaldi_native_fbank", "soxr", "soundfile"]
+COLLECT = ["vieneu", "vieneu_native", "onnxruntime", "sea_g2p", "kaldi_native_fbank", "soxr", "soundfile"]
 # pystray picks its backend module by name at runtime; name the Windows one.
 HIDDEN = ["pystray._win32"] if os.name == "nt" else []
 # vieneu ships a Gradio demo we never import; it would double the bundle.
@@ -173,6 +176,40 @@ def swap_in_directml() -> None:
          "o.get_available_providers() else 0)"])
 
 
+def ensure_native(required: bool = False) -> None:
+    """Build ``native/`` and install it in the venv; needs cargo.
+
+    Without it the app reads with the ONNX engine, at half the speed, so a missing
+    cargo stops only a build that is going to be shipped (``required``).
+    """
+    if VARIANT != "cpu":
+        return
+    sources = sorted(p for p in [*NATIVE.glob("*.toml"), NATIVE / "Cargo.lock",
+                                 *NATIVE.glob("src/**/*.rs")])
+    digest = hashlib.sha256(b"".join(p.read_bytes() for p in sources)).hexdigest()
+    stamp = VENV / ".native-sha256"
+    if stamp.exists() and stamp.read_text().strip() == digest:
+        print("  Rust engine ... unchanged", flush=True)
+        return
+    if not shutil.which("cargo"):
+        why = "cargo not found: install Rust from https://rustup.rs"
+        if required:
+            sys.exit(f"ERROR: {why}")
+        print(f"  Rust engine ... skipped, the slower ONNX one reads instead ({why})", flush=True)
+        return
+    t0 = step("Rust engine (a few minutes the first time)")
+    run([str(PY), "-m", "pip", "install", "--quiet", "--force-reinstall", "--no-deps",
+         str(NATIVE)])
+    stamp.write_text(digest)
+    done(t0)
+
+
+def engine_kinds() -> tuple[str, ...]:
+    """The engines this variant's venv can read with, as ``VOICE_TTS_ENGINE`` names them."""
+    has_rust = VARIANT == "cpu" and (VENV / ".native-sha256").exists()
+    return ("rust", "onnx") if has_rust else ("onnx",)
+
+
 def model_parts() -> tuple[str, tuple[str, ...]]:
     """The backbone subfolder and the Hub repos this variant's engine loads.
 
@@ -188,19 +225,24 @@ def ensure_model() -> None:
     """Pull the weights now, so the first launch is not a silent 30 s wait."""
     subfolder, repos = model_parts()
     backbone = HF_HUB / repos[0] / "snapshots"
-    graphs = backbone.is_dir() and any((s / subfolder).is_dir() for s in backbone.iterdir())
+    wanted = [subfolder] + ([RUST_MODEL] if "rust" in engine_kinds() else [])
+    graphs = backbone.is_dir() and any(all((s / part).exists() for part in wanted)
+                                       for s in backbone.iterdir())
     if graphs and all((HF_HUB / repo).is_dir() for repo in repos):
         print("  model ... cached", flush=True)
         return
     t0 = step("model (first download, this takes a while)")
-    run([str(PY), "-c", "import app; app.engine()"], env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    for kind in engine_kinds():
+        run([str(PY), "-c", "import app; app.engine()"],
+            env={**os.environ, "PYTHONIOENCODING": "utf-8", "VOICE_TTS_ENGINE": kind})
     done(t0)
 
 
-def setup(server_only: bool = False) -> None:
+def setup(server_only: bool = False, shipping: bool = False) -> None:
     print(f"Voice TTS build ({VARIANT}" + (", server only)" if server_only else ")"), flush=True)
     ensure_venv()
     ensure_deps(server_only)
+    ensure_native(required=shipping)
     ensure_model()
 
 
@@ -234,11 +276,13 @@ def verify_stage(stage: Path) -> None:
 
     This is the same situation the packaged exe is in, and it costs seconds
     against the minutes PyInstaller spends - so a missing repo surfaces here
-    rather than on the machine the exe was carried to.
+    rather than on the machine the exe was carried to. Both engines are tried: the
+    ONNX one ships as the way back (``VOICE_TTS_ENGINE=onnx``).
     """
-    run([str(PY), "-c", "import app; app.engine()"],
-        env={**os.environ, "HF_HOME": str(stage), "HF_HUB_OFFLINE": "1",
-             "PYTHONIOENCODING": "utf-8"})
+    for kind in engine_kinds():
+        run([str(PY), "-c", "import app; app.engine()"],
+            env={**os.environ, "HF_HOME": str(stage), "HF_HUB_OFFLINE": "1",
+                 "PYTHONIOENCODING": "utf-8", "VOICE_TTS_ENGINE": kind})
 
 
 def dir_size(path: Path) -> int:
@@ -574,10 +618,15 @@ def smoke(command: list[str], device: str | None = None, offline: bool = True) -
         if cli.main(["status", "--server", url, "--wait", "600" if offline else "1800"]) != 0:
             raise SystemExit("ERROR: the build never reported ready")
         with urllib.request.urlopen(f"{url}/api/status", timeout=30) as resp:
-            ran_on = json.load(resp).get("device")
-        print(f"smoke: engine on {ran_on}", flush=True)
+            state = json.load(resp)
+        ran_on, kind = state.get("device"), state.get("engine")
+        print(f"smoke: {kind or 'pytorch'} engine on {ran_on}", flush=True)
         if device and ran_on != device:
             raise SystemExit(f"ERROR: asked for {device}, the engine runs on {ran_on}")
+        # A build with the model inside has the Rust engine; reading without it would
+        # only be slower, so nothing else would show that it is missing.
+        if offline and kind != "rust":
+            raise SystemExit(f"ERROR: the build reads with {kind}, not with the Rust engine")
         out = ROOT / "out" / "package-smoke.wav"
         out.parent.mkdir(exist_ok=True)
         if cli.main(["speak", SMOKE_TEXT, "--server", url, "-o", str(out)]) != 0:
@@ -674,7 +723,7 @@ def main() -> int:
         return 0
     if args.package and VARIANT == "amd":
         sys.exit("ERROR: the amd variant is for trying DirectML out; it has no package")
-    setup(args.server_only)
+    setup(args.server_only, shipping=args.package)
     if args.setup:
         return 0
     if args.package:

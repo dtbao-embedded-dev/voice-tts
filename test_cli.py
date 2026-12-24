@@ -18,6 +18,7 @@ import re
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -1581,7 +1582,30 @@ def check_install_files() -> None:
     assert "presets.json" in tool_install.APP_FILES and "!presets.json" in docker_context
     assert " presets.json " in docker_copy
     assert "presets.json" in (ROOT / "docs/scripts/tool-build.py").read_text(encoding="utf-8")
-    print("install: tool-install.py and the Docker image carry every module the app imports")
+    # The Rust engine is built from source where the app is installed; what cargo left in
+    # native/target here (hundreds of MB) must not travel along.
+    build = (ROOT / "docs/scripts/tool-build.py").read_text(encoding="utf-8")
+    assert '"vieneu_native"' in build, "PyInstaller does not see the Rust engine by itself"
+    assert "native" in tool_install.APP_DIRS and "target" in tool_install.BUILT("native", ["target"])
+    assert "!native/" in docker_context and "native/target" in docker_context
+    assert "COPY native /native" in (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    sent = {}
+
+    def ssh(cmd, **kwargs):
+        sent["tar"] = kwargs.get("input") or b""
+        return subprocess.CompletedProcess(cmd, 0)
+
+    real, tool_install.subprocess.run = tool_install.subprocess.run, ssh
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            tool_install.install_remote("host", [])
+    finally:
+        tool_install.subprocess.run = real
+    names = tarfile.open(fileobj=io.BytesIO(sent["tar"])).getnames()
+    assert "native/src/lib.rs" in names and "native/Cargo.lock" in names, "no Rust source is sent"
+    assert not [n for n in names if n.startswith("native/target")], "cargo's output is sent too"
+    print("install: tool-install.py and the Docker image carry every module the app imports, "
+          "and the Rust engine's source without its build")
 
 
 def file_version_string(path: Path, field: str) -> str:
@@ -2037,6 +2061,9 @@ def check_model_precision() -> None:
     want = {"fp32": "onnx_update", "int8": "onnx_int8"}[app.MODEL_PRECISION]
     assert tool_build.ONNX_SUBFOLDER == want, \
         f"tool-build.py ships {tool_build.ONNX_SUBFOLDER}, app loads {want}"
+    import rust_engine
+
+    assert tool_build.RUST_MODEL == rust_engine.MODEL_FILE, "the build ships another Rust model"
     print(f"model: {app.MODEL_PRECISION} ONNX graphs ({want}) in the app and the build")
 
 

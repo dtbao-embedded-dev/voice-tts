@@ -39,6 +39,13 @@ jobs:
       - name: Install
         run: python -m pip install -r requirements-desktop.txt
 
+      # The runners bring cargo. Loading the module is all a machine without the
+      # model can check; release.yml reads with it.
+      - name: Rust engine
+        run: |
+          python -m pip install --no-deps ./native
+          python -c "import vieneu_native; print(vieneu_native.Model)"
+
       - name: test_cli.py
         run: python test_cli.py
 

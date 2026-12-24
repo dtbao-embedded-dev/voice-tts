@@ -34,7 +34,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 APP_FILES = ("app.py", "cli.py", "tray.py", "icon.py", "clones.py", "lexicon.py", "presets.py",
              "presets.json", "respell.py", "rust_engine.py", "requirements.txt", "requirements-desktop.txt")
-APP_DIRS = ("web",)
+APP_DIRS = ("web", "native")
+BUILT = shutil.ignore_patterns("target")  # what cargo leaves in native/: hundreds of MB
 DOCKER_FILES = ("Dockerfile", "compose.yaml", ".dockerignore")
 SELF = Path("docs/scripts/tool-install.py")
 NAME = "Voice TTS"
@@ -73,6 +74,7 @@ class Windows:
         self.copy_app()
         self.ensure_venv()
         self.ensure_deps()
+        self.ensure_native()
         self.ensure_model()
         self.write_shim()
         self.add_to_path()
@@ -99,7 +101,7 @@ class Windows:
         for name in APP_FILES:
             shutil.copy2(ROOT / name, self.app / name)
         for name in APP_DIRS:
-            shutil.copytree(ROOT / name, self.app / name)
+            shutil.copytree(ROOT / name, self.app / name, ignore=BUILT)
         say("app files: copied")
 
     def ensure_venv(self) -> None:
@@ -127,6 +129,31 @@ class Windows:
         run([self.py, "-m", "pip", "install", "--quiet", "-r", reqs[1]], cwd=self.app)
         stamp.write_text(digest)
         say("packages: installed")
+
+    def ensure_native(self) -> None:
+        """Build the Rust engine into the venv. Without cargo, or while a running app holds
+        the module, the app goes on with the engine it has: the ONNX one reads as well,
+        at half the speed."""
+        sources = sorted(p for p in (self.app / "native").rglob("*") if p.is_file())
+        digest = hashlib.sha256(b"".join(p.read_bytes() for p in sources)).hexdigest()
+        stamp = self.venv / ".native-sha256"
+        if stamp.exists() and stamp.read_text().strip() == digest:
+            say("Rust engine: unchanged")
+            return
+        if not shutil.which("cargo"):
+            say("Rust engine: skipped, the slower ONNX one reads instead "
+                "(install Rust from https://rustup.rs and run this again)")
+            return
+        say("Rust engine: building (first time takes a few minutes) ...")
+        try:
+            run([self.py, "-m", "pip", "install", "--quiet", "--force-reinstall", "--no-deps",
+                 self.app / "native"])
+        except subprocess.CalledProcessError:
+            say("Rust engine: not installed - quit Voice TTS and re-run to retry")
+            return
+        shutil.rmtree(self.app / "native" / "target", ignore_errors=True)
+        stamp.write_text(digest)
+        say("Rust engine: installed")
 
     def ensure_model(self) -> None:
         say("model: loading once (downloads it on a fresh machine) ...")
@@ -454,7 +481,7 @@ class Linux:
         for name in APP_DIRS:
             if (self.prefix / name).exists():
                 shutil.rmtree(self.prefix / name)
-            shutil.copytree(ROOT / name, self.prefix / name)
+            shutil.copytree(ROOT / name, self.prefix / name, ignore=BUILT)
         say("app files: copied")
 
     def write_env(self) -> str:
@@ -512,7 +539,8 @@ def install_remote(host: str, extra: list[str]) -> int:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tar:
         for name in (*APP_FILES, *DOCKER_FILES, *APP_DIRS, SELF.as_posix()):
-            tar.add(ROOT / name, arcname=name)
+            tar.add(ROOT / name, arcname=name,
+                    filter=lambda item: None if item.name.startswith("native/target") else item)
     print(f"Shipping {buf.tell() // 1024} KB to {host}:{stage}", flush=True)
     remote = (f"rm -rf {stage} && mkdir -p {stage} && tar xf - -C {stage} && "
               f"python3 {stage}/{SELF.as_posix()} {shlex.join(extra)}; "
