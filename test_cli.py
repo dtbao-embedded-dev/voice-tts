@@ -701,6 +701,74 @@ def check_reading_log(base: str) -> None:
     print("reading log: queue, start, done / hung-up per reading; text only on request")
 
 
+def check_cli_failures(base: str, tmp: Path) -> None:
+    """What goes wrong while reading is one line and exit 1, never a traceback, and
+    the file that was at ``-o`` is still the one it was."""
+    import http.server
+
+    good = ("--server", base)
+
+    def failed(what: str, *args: str, code: int = 1) -> str:
+        got, _, err = run_cli("speak", *args)
+        assert got == code and err.startswith("voice-tts: ") and err.count("\n") == 1, (what, got, err)
+        assert sorted(p.name for p in out.iterdir()) == names, (what, list(out.iterdir()))
+        assert all((out / n).read_bytes() == b"the old one" for n in names), f"{what}: file touched"
+        return err
+
+    out = tmp / "failures"
+    out.mkdir()
+    names = ["old.f32", "old.mp3", "old.wav"]
+    for name in names:
+        (out / name).write_bytes(b"the old one")
+
+    src = tmp / "encoded.txt"
+    src.write_bytes("một hai ba".encode("utf-16"))
+    code, stdout, err = run_cli("speak", "-f", str(src), "-o", "-", "-q", *good)
+    assert code == 0 and wav_frames(stdout) == 3 * WORD, f"UTF-16 with a BOM not read: {err}"
+    src.write_bytes("đây là".encode("cp1258"))
+    err = failed("cp1258", "-f", str(src), "-o", str(out / "old.wav"), *good)
+    assert "UTF-8" in err, err
+
+    class Broken(http.server.BaseHTTPRequestHandler):
+        """Streams a second of audio and dies, or streams it all and cannot encode."""
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path.startswith("/api/encode"):
+                self.send_error(500)
+                return
+            self.send_response(200)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(b"%x\r\n%s\r\n" % (4 * WORD, bytes(4 * WORD)))
+            if self.headers.get("Authorization"):  # how a check asks for a whole stream
+                self.wfile.write(b"0\r\n\r\n")
+            self.close_connection = True
+
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Broken)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        bad = ("--server", f"http://127.0.0.1:{server.server_port}")
+        for name in names:
+            raw = ("--raw",) if name.endswith("f32") else ()
+            failed(f"cut stream, {name}", "xin chào", "-o", str(out / name), *raw, *bad)
+        failed("encoder", "xin chào", "-o", str(out / "old.mp3"), "--token", "whole", *bad)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    code, _, err = run_cli("speak", "xin chào", "-o", str(out / "old.wav"), "-q", *good)
+    assert code == 0 and wav_frames((out / "old.wav").read_bytes()) == 2 * WORD, err
+    assert sorted(p.name for p in out.iterdir()) == names, "a staged file was left behind"
+    print("cli failures: UTF-16 read, other encodings, a cut stream and a failed encode are "
+          "one line and leave the old file alone")
+
+
 def check_local(tmp: Path) -> None:
     """The in-process engine path (the stub stands in for VieNeu)."""
     out = tmp / "local.wav"
@@ -1812,6 +1880,7 @@ def run_checks() -> int:
     check_window_show(base)
     with tempfile.TemporaryDirectory() as tmp:
         check_remote(base, Path(tmp))
+        check_cli_failures(base, Path(tmp))
         check_wav_format(base)
         check_turns(base)
         check_burst(base)

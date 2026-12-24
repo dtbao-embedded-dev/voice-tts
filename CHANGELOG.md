@@ -24,6 +24,10 @@ the release before it builds.
   open; the built-in voices now keep working and the app says what is wrong.
 - Cloning took a clip with no speech in it, or half a second of it, and a voice named
   `.` or `..`, which could then never be removed.
+- `voice-tts speak -o` emptied an existing file before reading and left it so when the
+  reading failed; the new file now takes its place only once complete. A cut
+  connection or a text file that is not UTF-8 is one line, not a traceback, and
+  UTF-16 files (Notepad's "Unicode") are read.
 
 ## [0.12.0] - 2026-12-09
 

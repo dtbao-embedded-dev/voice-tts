@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import http.client
 import json
 import os
 import shutil
@@ -233,14 +234,26 @@ def call(args: argparse.Namespace, path: str, body: dict | None = None,
         if exc.code == 400:
             raise CliError(2, str(detail)) from None
         raise CliError(1, f"server error {exc.code}: {detail}") from None
-    except (urllib.error.URLError, OSError) as exc:
+    except (OSError, http.client.HTTPException) as exc:  # URLError is an OSError
         reason = getattr(exc, "reason", exc)
         raise CliError(1, f"cannot reach {url}: {reason}") from None
 
 
+def read_all(resp) -> bytes:
+    """The whole answer; ``CliError`` if the connection breaks before its end."""
+    try:
+        with resp:
+            return resp.read()
+    except (OSError, http.client.HTTPException) as exc:
+        raise CliError(1, f"the server's answer broke off: {exc}") from None
+
+
 def get_json(args: argparse.Namespace, path: str) -> dict:
-    with call(args, path) as resp:
-        return json.load(resp)
+    data = read_all(call(args, path))
+    try:
+        return json.loads(data)
+    except ValueError:
+        raise CliError(1, f"{server_url(args)} does not answer like a Voice TTS server") from None
 
 
 def remote_samples(resp):
@@ -250,7 +263,8 @@ def remote_samples(resp):
         while True:
             try:
                 block = resp.read1(65536)
-            except OSError as exc:
+            # IncompleteRead, a stream cut mid-chunk, is no OSError.
+            except (OSError, http.client.HTTPException) as exc:
                 raise CliError(1, f"stream broke off: {exc}") from None
             if not block:
                 break
@@ -274,6 +288,51 @@ def f32_to_i16(data: bytes) -> bytes:
     if sys.byteorder == "big":
         pcm.byteswap()
     return pcm.tobytes()
+
+
+class StagedFile:
+    """A file that takes its place only once it is complete.
+
+    It is written beside ``path`` and swapped in by ``close``; ``discard`` drops it,
+    so a reading that fails half way leaves the file that was there. A path that is
+    no regular file (``/dev/null``, a FIFO), or whose folder takes no new file, is
+    written directly.
+    """
+
+    def __init__(self, path: str) -> None:
+        self.path = os.path.realpath(path)  # through a symlink, not over it
+        self.staged = f"{self.path}.{os.getpid()}.part"
+        if os.path.exists(self.path) and not os.path.isfile(self.path):
+            self.staged = None
+        try:
+            self.file = open(self.staged or self.path, "wb")
+        except OSError:
+            if self.staged is None:
+                raise
+            self.staged = None
+            self.file = open(self.path, "wb")
+        self.write, self.flush = self.file.write, self.file.flush
+        self.seek, self.tell = self.file.seek, self.file.tell
+
+    def close(self) -> None:
+        if self.file.closed:
+            return
+        self.file.close()
+        if self.staged:
+            try:
+                if os.path.exists(self.path):
+                    shutil.copymode(self.path, self.staged)
+                os.replace(self.staged, self.path)
+            except OSError:  # on Windows, a player still has the old one open
+                os.remove(self.staged)
+                raise
+
+    def discard(self) -> None:
+        if self.file.closed:
+            return
+        self.file.close()
+        if self.staged:
+            os.remove(self.staged)
 
 
 class WavSink:
@@ -317,7 +376,9 @@ class WavSink:
 
     def abort(self) -> None:
         if self.owned:
-            self.fileobj.close()
+            with contextlib.suppress(Exception):
+                self.wav.close()  # or it closes itself, noisily, when collected
+            self.fileobj.discard()
 
 
 class EncodedSink:
@@ -343,7 +404,7 @@ class EncodedSink:
 
     def abort(self) -> None:
         if self.owned:
-            self.fileobj.close()
+            self.fileobj.discard()
 
 
 class RawSink:
@@ -358,7 +419,9 @@ class RawSink:
         if self.owned:
             self.fileobj.close()
 
-    abort = close
+    def abort(self) -> None:
+        if self.owned:
+            self.fileobj.discard()
 
 
 class Player:
@@ -372,9 +435,9 @@ class Player:
     def __init__(self, rate: int) -> None:
         self.proc = self.wav = None
         if sys.platform in ("win32", "darwin"):
-            handle = tempfile.NamedTemporaryFile(prefix="voice-tts-", suffix=".wav", delete=False)
-            self.path = handle.name
-            self.wav = WavSink(handle, rate, owned=True)
+            fd, self.path = tempfile.mkstemp(prefix="voice-tts-", suffix=".wav")
+            os.close(fd)
+            self.wav = WavSink(StagedFile(self.path), rate, owned=True)
             return
         for exe, argv in STREAM_PLAYERS:
             path = shutil.which(exe)
@@ -429,7 +492,7 @@ def open_output(path: str, rate: int, raw: bool, stdout, fmt: str = "wav", encod
     owned = path != "-"
     if owned:
         try:
-            handle = open(path, "wb")
+            handle = StagedFile(path)
         except OSError as exc:
             raise CliError(1, f"cannot write {path}: {exc.strerror}") from None
     else:
@@ -443,9 +506,18 @@ def open_output(path: str, rate: int, raw: bool, stdout, fmt: str = "wav", encod
 
 # --------------------------------------------------------------------- commands
 
+def decode_text(data: bytes, source: str) -> str:
+    """UTF-8, or UTF-16 with its byte order mark (Notepad's "Unicode")."""
+    encoding = "utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+    try:
+        return data.decode(encoding).replace("\r\n", "\n")
+    except UnicodeDecodeError:
+        raise CliError(1, f"{source} is not UTF-8 text; save it as UTF-8 first") from None
+
+
 def read_text(args: argparse.Namespace) -> str:
     def stdin_text() -> str:
-        return sys.stdin.buffer.read().decode("utf-8-sig")
+        return decode_text(sys.stdin.buffer.read(), "stdin")
 
     if args.file and args.text:
         raise CliError(2, "give the text as arguments or with -f, not both")
@@ -453,8 +525,8 @@ def read_text(args: argparse.Namespace) -> str:
         return stdin_text()
     if args.file:
         try:
-            with open(args.file, encoding="utf-8-sig") as handle:
-                return handle.read()
+            with open(args.file, "rb") as handle:
+                return decode_text(handle.read(), args.file)
         except OSError as exc:
             raise CliError(1, f"cannot read {args.file}: {exc.strerror}") from None
     if args.text:
@@ -499,8 +571,7 @@ def cmd_speak(args: argparse.Namespace) -> int:
             chunks = remote_samples(resp)
 
             def encode(data: bytes) -> bytes:
-                with call(args, f"/api/encode?format={fmt}", raw=f32_to_i16(data)) as answer:
-                    return answer.read()
+                return read_all(call(args, f"/api/encode?format={fmt}", raw=f32_to_i16(data)))
         else:
             app = local_engine(args.quiet)
             try:
@@ -527,13 +598,13 @@ def cmd_speak(args: argparse.Namespace) -> int:
                 samples_out += len(data) // 4
                 for sink in sinks:
                     sink.write(data)
+            for sink in sinks:
+                sink.close()
         except BaseException:
             for sink in sinks:
                 with contextlib.suppress(Exception):
                     sink.abort()
             raise
-        for sink in sinks:
-            sink.close()
 
     if not args.quiet:
         where = f" -> {args.output}" if args.output and args.output != "-" else ""
@@ -709,6 +780,9 @@ def main(argv: list[str] | None = None) -> int:
     except CliError as exc:
         eprint(f"voice-tts: {exc}")
         return exc.code
+    except OSError as exc:  # a full disk, a closed pipe, a file another program holds
+        eprint(f"voice-tts: {exc}")
+        return 1
     except KeyboardInterrupt:
         return 130
 
