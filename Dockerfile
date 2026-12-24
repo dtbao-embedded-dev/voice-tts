@@ -21,7 +21,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
-COPY app.py cli.py clones.py icon.py lexicon.py presets.py presets.json respell.py ./
+COPY app.py cli.py clones.py icon.py lexicon.py presets.py presets.json respell.py rust_engine.py ./
 COPY web ./web
 
 # Run unprivileged; the volume mount point must already belong to that user,

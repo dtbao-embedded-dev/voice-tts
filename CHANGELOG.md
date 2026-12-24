@@ -14,6 +14,10 @@ the release before it builds.
   HTTP API (`[pause 500ms]` and `[break]` work too).
 - An OpenAI-style API, `POST /v1/audio/speech` and `GET /v1/models`: programs that can
   use another OpenAI address read with this server. The server's token is the API key.
+- The CPU build reads with an engine written in Rust: the model is ready in under a
+  second instead of 4-7, a reading takes about half the time and memory falls from
+  1.5 GB to 0.6. Pronunciation, voices and clones are the same.
+  `VOICE_TTS_ENGINE=onnx` goes back to the old one.
 - Eight more voices: Bảo Trang, Gia Huy, Hà My, Hữu Đức, Kim Oanh, Mai Chi, Quang Minh
   and Tiến Đạt, 33 in all. They come from the VieNeu-TTS-Rust project (Apache-2.0),
   which does not say whose voices they are: check before using one commercially. A

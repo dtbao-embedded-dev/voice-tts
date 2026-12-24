@@ -160,14 +160,14 @@ struct Recent {
 
 impl Recent {
     fn add(&mut self, code: i64, window: usize) {
-        if window > 0 && self.order.len() >= window {
-            if let Some(old) = self.order.pop_front() {
-                if let Some(count) = self.counts.get_mut(&old) {
-                    *count -= 1;
-                    if *count == 0 {
-                        self.counts.remove(&old);
-                    }
-                }
+        if window > 0
+            && self.order.len() >= window
+            && let Some(old) = self.order.pop_front()
+            && let Some(count) = self.counts.get_mut(&old)
+        {
+            *count -= 1;
+            if *count == 0 {
+                self.counts.remove(&old);
             }
         }
         self.order.push_back(code);

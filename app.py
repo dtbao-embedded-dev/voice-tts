@@ -47,6 +47,7 @@ import clones
 import lexicon
 import presets
 import respell
+import rust_engine
 
 SAMPLE_RATE = 48_000
 MAX_CHARS = 20_000
@@ -223,6 +224,12 @@ DEVICES = ("auto", "cpu", "cuda", "dml")
 ENGINE_DEVICE = os.environ.get("VOICE_TTS_DEVICE", "auto").strip().lower()
 _device: str | None = None  # where the engine last loaded runs
 
+# What works out the model on the CPU. "auto" takes the Rust engine and, where its module
+# or its model file is missing, the ONNX one; "rust" and "onnx" insist.
+ENGINE_KINDS = ("auto", "rust", "onnx")
+ENGINE_KIND = os.environ.get("VOICE_TTS_ENGINE", "auto").strip().lower()
+_engine_kind: str | None = None  # "rust" or "onnx", or None for the PyTorch one on CUDA
+
 
 def _cuda_missing() -> str | None:
     """Why vieneu's PyTorch engine cannot run on CUDA here; None when it can."""
@@ -352,11 +359,27 @@ def keep_short_questions() -> None:
             setattr(module, name, _keep_question(step))
 
 
+def _load_on_cpu():
+    """The Rust engine as ``VOICE_TTS_ENGINE`` allows, or None: use the ONNX one."""
+    if ENGINE_KIND == "onnx":
+        return None
+    try:
+        return rust_engine.load(ENGINE_THREADS)
+    except Exception as exc:
+        if ENGINE_KIND == "rust":
+            raise
+        print(f"Rust engine not used: {exc}; reading with the ONNX one", file=sys.stderr,
+              flush=True)
+        return None
+
+
 def _load_engine():
-    global _device
+    global _device, _engine_kind
     from vieneu import Vieneu
 
     keep_short_questions()
+    if ENGINE_KIND not in ENGINE_KINDS:
+        raise ValueError(f"VOICE_TTS_ENGINE={ENGINE_KIND!r}: use one of {', '.join(ENGINE_KINDS)}")
     device = pick_device(ENGINE_DEVICE)
     slots = streams_for(device)
     if device == "cuda":
@@ -364,14 +387,19 @@ def _load_engine():
         # reading that gets a turn always finds a slot.
         tts = Vieneu(device="cuda", max_streams=slots)
         _capture_stream_graph(tts)
+        kind = None
     else:
-        # device="cpu" keeps vieneu on its ONNX engine even where torch is installed.
-        with onnx_sessions_on(device):
-            tts = Vieneu(device="cpu", precision=MODEL_PRECISION, threads=ENGINE_THREADS)
+        tts, kind = (_load_on_cpu() if device == "cpu" else None), "rust"
+        if tts is None:
+            # device="cpu" keeps vieneu on its ONNX engine even where torch is installed.
+            with onnx_sessions_on(device):
+                tts = Vieneu(device="cpu", precision=MODEL_PRECISION, threads=ENGINE_THREADS)
+            kind = "onnx"
+    _engine_kind = kind
     presets.apply(tts)
     _device = device
     _turns.resize(slots)
-    print(f"engine on {device}, {slots} readings at once", file=sys.stderr, flush=True)
+    print(f"{kind or 'pytorch'} engine on {device}, {slots} readings at once", file=sys.stderr, flush=True)
     return tts
 
 
@@ -829,6 +857,8 @@ def status() -> dict:
         state = {"state": "ready", "loaded": _engine is not None}
         if _device is not None:  # "cpu", "cuda" or "dml": where it runs, or will again
             state["device"] = _device
+        if _engine_kind is not None:  # "rust" or "onnx"
+            state["engine"] = _engine_kind
         return state
     if _engine_error is not None:
         return {"state": "error", "detail": _engine_error}

@@ -400,8 +400,16 @@ or three words or fewer - runs alone, waiting for the streams before it: it may
 capture a CUDA graph, which nothing else may touch the GPU during. It is quick (an
 82 s file in about 1 s), so the streams behind it barely notice.
 
+On the CPU the model is worked out by a Rust module (`native/`, `rust_engine.py`):
+loaded in under a second, read in about half the time ONNX Runtime takes and in a third
+of the memory, with the same pronunciation (`docs/rust-engine.md`). Where the module or
+its model file is missing the ONNX engine reads instead, and the log says so.
+`VOICE_TTS_ENGINE=rust` or `onnx` insists on one (default `auto`); `/api/status` names
+the one in use. Cloning a voice still runs on ONNX Runtime, opened by the first clone.
+
 `VOICE_TTS_THREADS=<n>` sets the CPU threads one reading runs on; unset (or `0`) the
-engine takes about one per physical core, at most 8. More threads than performance
+Rust engine takes one per logical core, at most 6, and the ONNX engine about one per
+physical core, at most 8. More threads than performance
 cores only slow it: on an i5-14600K (6 P + 8 E cores) RTF was 0.341 with 2, 0.285
 with 4, **0.267 with 6**, 0.273 with 8, 0.287 with 14 and 0.296 with 20. A machine
 whose cores are all alike (the i5-8500T) gains nothing from setting it.
@@ -434,7 +442,7 @@ listener left) or `error ... error=<exception>`. The text is not logged unless
 
 | Endpoint | Response |
 | --- | --- |
-| `GET /api/status` | `{"state": "loading" \| "ready" \| "error"}` while the model warms up; once ready, `"device": "cpu" \| "cuda" \| "dml"` and `"loaded": false` while the model is dropped for being idle |
+| `GET /api/status` | `{"state": "loading" \| "ready" \| "error"}` while the model warms up; once ready, `"device": "cpu" \| "cuda" \| "dml"`, on the CPU `"engine": "rust" \| "onnx"`, and `"loaded": false` while the model is dropped for being idle |
 | `GET /api/version` | `{"version": "0.12.0"}` - the version the server runs (`voice-tts --version` is the CLI's own) |
 | `GET /api/voices` | the 33 preset voices with region, gender and description, then the cloned ones (`"cloned": true`), the default voice, `sampleRate` and `maxChars` |
 | `POST /api/voices/clone?name=<name>&filename=<file>` | clones a voice from the body (an audio file, `application/octet-stream`, at most 20 MB, at least 3 s); `filename` lends only its extension. Answers the new voice entry; `400` for a taken name, a short or unreadable clip |

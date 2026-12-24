@@ -582,6 +582,57 @@ class GraphEngine(SlowEngine):
                 self.active -= 1
 
 
+def check_engine_kind() -> None:
+    """On the CPU the Rust engine reads, and the ONNX one where it cannot be had."""
+    import rust_engine
+
+    class RustStub(StubEngine):
+        pass
+
+    asked = []
+
+    def rust(threads=0):
+        asked.append(threads)
+        return RustStub()
+
+    def broken(threads=0):
+        raise RuntimeError("no vieneu_native module")
+
+    fake = types.ModuleType("vieneu")
+    fake.Vieneu = lambda **kwargs: StubEngine()
+    saved = (rust_engine.load, app.ENGINE_KIND, app.ENGINE_DEVICE, app._engine, app._device,
+             app._engine_kind, app.pick_device, app.keep_short_questions)
+    saved_vieneu = sys.modules.get("vieneu")
+    sys.modules["vieneu"] = fake
+    app.keep_short_questions = lambda: None  # patches the real vieneu, which is not here
+    app.pick_device = lambda requested: requested if requested != "auto" else "cpu"
+    try:
+        for kind, device, load, want in (("auto", "cpu", rust, "rust"), ("rust", "cpu", rust, "rust"),
+                                         ("onnx", "cpu", rust, "onnx"), ("auto", "dml", rust, "onnx"),
+                                         ("auto", "cpu", broken, "onnx")):
+            rust_engine.load, app.ENGINE_KIND, app.ENGINE_DEVICE = load, kind, device
+            app._engine = app._load_engine()
+            got = "rust" if isinstance(app._engine, RustStub) else "onnx"
+            assert got == want == app.status()["engine"], (kind, device, got, app.status())
+        assert asked == [app.ENGINE_THREADS] * 2, asked
+        for kind, load, words in (("rust", broken, "vieneu_native"), ("cobol", rust, "VOICE_TTS_ENGINE")):
+            rust_engine.load, app.ENGINE_KIND, app.ENGINE_DEVICE = load, kind, "cpu"
+            try:
+                app._load_engine()
+            except (RuntimeError, ValueError) as exc:
+                assert words in str(exc), exc
+            else:
+                raise AssertionError(f"VOICE_TTS_ENGINE={kind} quietly read with something else")
+    finally:
+        (rust_engine.load, app.ENGINE_KIND, app.ENGINE_DEVICE, app._engine, app._device,
+         app._engine_kind, app.pick_device, app.keep_short_questions) = saved
+        if saved_vieneu is None:
+            del sys.modules["vieneu"]
+        else:
+            sys.modules["vieneu"] = saved_vieneu
+    print("engine kind: Rust on the CPU, ONNX where it is missing or asked for")
+
+
 def check_cuda_alone(base: str) -> None:
     """On CUDA a reading taken in one call (a file, or three words or fewer) runs
     alone: vieneu may capture a CUDA graph for it, and a stream's kernels on
@@ -1717,9 +1768,11 @@ def check_engine_threads() -> None:
     saved_device, saved_picked = app.ENGINE_DEVICE, app._device
     sys.modules["vieneu"], app._engine, app.ENGINE_THREADS = fake, None, 6
     app.ENGINE_DEVICE = "cpu"
+    app.ENGINE_KIND, saved_kind = "onnx", app.ENGINE_KIND
     try:
         app.engine()
     finally:
+        app.ENGINE_KIND, app._engine_kind = saved_kind, None
         if saved_module is None:
             del sys.modules["vieneu"]
         else:
@@ -1795,6 +1848,7 @@ def check_engine_device(base: str) -> None:
     saved = (app._cuda_missing, app._dml_missing, app.ENGINE_DEVICE, app._engine,
              app._engine_error, app._engine_loaded_once, app._device, app._turns.slots,
              app._STREAMS_SET, app.IDLE_UNLOAD, app._engine_used)
+    app.ENGINE_KIND, engine_kind = "onnx", app.ENGINE_KIND  # the stand-ins are for that one
     saved_modules = {name: sys.modules.get(name) for name in ("vieneu", "onnxruntime", "torch")}
 
     def available(cuda: bool, dml: bool) -> None:
@@ -1931,6 +1985,7 @@ def check_engine_device(base: str) -> None:
         (app._cuda_missing, app._dml_missing, app.ENGINE_DEVICE, app._engine,
          app._engine_error, app._engine_loaded_once, app._device, app._turns.slots,
          app._STREAMS_SET, app.IDLE_UNLOAD, app._engine_used) = saved
+        app.ENGINE_KIND, app._engine_kind = engine_kind, None
         for name, module in saved_modules.items():
             if module is None:
                 sys.modules.pop(name, None)
@@ -2126,6 +2181,7 @@ def run_checks() -> int:
         check_idle_unload(base)
         check_numba_cache(Path(tmp))
         check_engine_device(base)
+        check_engine_kind()
         check_cuda_alone(base)
         check_encode(base, Path(tmp))
         check_lexicon(base, Path(tmp))
