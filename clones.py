@@ -49,11 +49,16 @@ def _record(raw) -> dict:
     if not isinstance(emb, list) or not emb:
         raise ValueError(f"Giọng '{raw.get('name')}' thiếu speaker_emb.")
     codes = raw.get("codes")
+    try:
+        emb = np.asarray(emb, dtype=np.float32)
+        codes = None if codes is None else np.asarray(codes, dtype=np.int64)
+    except (TypeError, ValueError):
+        raise ValueError(f"Giọng '{raw.get('name')}' có dữ liệu hỏng.") from None
     return {
         "name": check_name(raw.get("name")),
         "description": str(raw.get("description", ""))[:MAX_DESCRIPTION],
-        "speaker_emb": np.asarray(emb, dtype=np.float32),
-        "codes": None if codes is None else np.asarray(codes, dtype=np.int64),
+        "speaker_emb": emb,
+        "codes": codes,
     }
 
 
@@ -69,7 +74,10 @@ def load(path: Path | None = None) -> list[dict]:
     entries = raw.get("voices") if isinstance(raw, dict) else None
     if not isinstance(entries, list):
         raise ValueError(f"Không đọc được {path}: thiếu danh sách voices.")
-    return [_record(e) for e in entries]
+    try:
+        return [_record(e) for e in entries]
+    except ValueError as exc:
+        raise ValueError(f"Không đọc được {path}: {exc}") from None
 
 
 def find(name: str | None, path: Path | None = None) -> dict | None:
@@ -100,6 +108,9 @@ def check_new(name, taken=lambda name: False, path: Path | None = None) -> str:
     """``name`` trimmed, if a new voice may take it; ``taken(name)`` says whether a
     preset already has it. Cheap, so a request can be refused before enrolling."""
     name = check_name(name)
+    if name in (".", ".."):
+        # A URL drops them as path segments, so DELETE could never name the voice.
+        raise ValueError("Tên giọng không được là dấu chấm.")
     if taken(name):
         raise ValueError(f"Đã có giọng có sẵn tên '{name}'.")
     voices = load(path)

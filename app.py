@@ -550,9 +550,14 @@ def _clone_entry(record: dict) -> dict:
             "description": record["description"], "featured": False, "cloned": True}
 
 
-def all_voices() -> list[dict]:
-    """The built-in voices, then the ones the user cloned (``cloned: true``)."""
-    return preset_voices() + [_clone_entry(v) for v in clones.load()]
+def all_voices() -> tuple[list[dict], str | None]:
+    """The built-in voices, then the ones the user cloned (``cloned: true``), and why
+    the cloned ones are missing when ``voices.json`` cannot be read."""
+    try:
+        cloned, error = [_clone_entry(v) for v in clones.load()], None
+    except ValueError as exc:
+        cloned, error = [], str(exc)
+    return preset_voices() + cloned, error
 
 
 def default_voice() -> str:
@@ -749,16 +754,16 @@ def version() -> dict:
 
 @app.get("/api/voices")
 def voices() -> dict:
-    try:
-        listed = all_voices()
-    except ValueError as exc:  # a broken voices.json
-        raise HTTPException(500, str(exc)) from None
-    return {
+    listed, error = all_voices()
+    info = {
         "voices": listed,
         "default": default_voice(),
         "sampleRate": SAMPLE_RATE,
         "maxChars": MAX_CHARS,
     }
+    if error is not None:
+        info["cloneError"] = error
+    return info
 
 
 PRONUNCIATIONS = ("normal", "special")
@@ -805,12 +810,18 @@ def synthesize(text: str, voice: str | None = None, speed: float = 1.0,
     tts = engine()
     # A cloned voice travels to the engine as its enrolled pair; like a word in
     # the user's lexicon, it wins over a preset that later takes the same name.
-    clone = clones.find(voice)
+    preset = tts.resolve_voice_name(voice) if voice else None
+    try:
+        clone = clones.find(voice)
+    except ValueError:
+        if preset is None:  # the voice asked for may be in the file that is broken
+            raise
+        clone = None
     if clone is not None:
         resolved = clone["name"]
         ref = {"speaker_emb": clone["speaker_emb"], "codes": clone["codes"]}
     else:
-        resolved = ref = tts.resolve_voice_name(voice) or (None if voice else default_voice())
+        resolved = ref = preset or (None if voice else default_voice())
     if resolved is None:
         raise ValueError(f"Không có giọng '{voice}'.")
 
@@ -1097,6 +1108,24 @@ async def encode(request: Request, format: str):
 CLONE_MAX_BYTES = 20 * 1024 * 1024
 CLONE_MIN_SECONDS = 3.0
 CLONE_SUFFIXES = (".wav", ".mp3", ".flac", ".ogg")
+# Of that, how long somebody must be heard, pauses inside the speech included.
+CLONE_MIN_SPEECH = 2.0
+
+
+def _speech_seconds(path: str) -> float:
+    """From the first to the last sound in the clip's first minute, in seconds; 0 when
+    all of it is below -50 dBFS, as a muted microphone records."""
+    import soundfile
+
+    with soundfile.SoundFile(path) as clip:
+        audio = clip.read(60 * clip.samplerate, dtype="float32", always_2d=True).mean(axis=1)
+        frame = max(1, clip.samplerate // 50)
+    audio = audio[: len(audio) // frame * frame].reshape(-1, frame)
+    level = np.sqrt((audio ** 2).mean(axis=1))
+    if not len(level) or level.max() < 10 ** (-50 / 20):
+        return 0.0
+    heard = np.flatnonzero(level > level.max() * 10 ** (-35 / 20))
+    return float(heard[-1] - heard[0] + 1) / 50
 
 
 def _enroll_clip(body: bytes, name: str, suffix: str) -> dict:
@@ -1119,6 +1148,11 @@ def _enroll_clip(body: bytes, name: str, suffix: str) -> dict:
         if seconds < CLONE_MIN_SECONDS:
             raise ValueError(f"Mẫu giọng cần ít nhất {CLONE_MIN_SECONDS:.0f} giây "
                              f"(file này {seconds:.1f} giây).")
+        speech = _speech_seconds(tmp)
+        if speech < CLONE_MIN_SPEECH:
+            raise ValueError("Không nghe thấy tiếng nói trong mẫu - kiểm tra lại micro." if not speech
+                             else f"Mẫu chỉ có {speech:.1f} giây tiếng nói, "
+                                  f"cần ít nhất {CLONE_MIN_SPEECH:.0f} giây.")
         # Enrolling runs the engine for a few seconds of CPU: it waits its turn
         # like a reading, rather than slowing the ones being heard.
         with _turns.turn():

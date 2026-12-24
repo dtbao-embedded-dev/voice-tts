@@ -1176,15 +1176,17 @@ def check_lexicon_user_in(base: str, tmp: Path) -> None:
         lexicon_call(base, "PUT", {"user": []})
 
 
-def clip(seconds: float, rate: int = 16_000) -> bytes:
-    """A WAV of a 180 Hz tone, ``seconds`` long - a stand-in for a voice sample."""
+def clip(seconds: float, rate: int = 16_000, pad: float = 0) -> bytes:
+    """A WAV of a 180 Hz tone, ``seconds`` long - a stand-in for a voice sample -
+    then ``pad`` seconds of silence."""
     t = np.arange(int(rate * seconds)) / rate
     buf = io.BytesIO()
     with wave.open(buf, "wb") as out:
         out.setnchannels(1)
         out.setsampwidth(2)
         out.setframerate(rate)
-        out.writeframes((0.3 * np.sin(2 * np.pi * 180 * t) * 32767).astype("<i2").tobytes())
+        out.writeframes((0.3 * np.sin(2 * np.pi * 180 * t) * 32767).astype("<i2").tobytes()
+                        + bytes(2 * int(rate * pad)))
     return buf.getvalue()
 
 
@@ -1238,6 +1240,12 @@ def check_clones(base: str, tmp: Path) -> None:
             ("/api/voices/clone?name=Rac&filename=a.wav", b"not audio at all" * 100, 400),
             ("/api/voices/clone?name=Rong&filename=a.wav", b"", 400),
             ("/api/voices/clone?name=%20&filename=a.wav", clip(5), 400),
+            # The page's DELETE /api/voices/. normalises to /api/voices/: never removable.
+            ("/api/voices/clone?name=.&filename=a.wav", clip(5), 400),
+            ("/api/voices/clone?name=..&filename=a.wav", clip(5), 400),
+            # Long enough as a file, but with nothing, or next to nothing, said in it.
+            ("/api/voices/clone?name=Im&filename=a.wav", clip(0, pad=5), 400),
+            ("/api/voices/clone?name=It&filename=a.wav", clip(0.5, pad=5), 400),
             ("/api/voices/clone?name=a%2Fb&filename=a.wav", clip(5), 400),
             (f"/api/voices/clone?name={'x' * 41}&filename=a.wav", clip(5), 400),
             ("/api/voices/clone?filename=a.wav", clip(5), 422),
@@ -1267,6 +1275,24 @@ def check_clones(base: str, tmp: Path) -> None:
         assert clone_call(base, "DELETE", "/api/voices/Stub%20A")[0] == 404, "a preset removed"
         status, _, answer = post(base, {"text": "chào", "voice": name, "format": "wav"})
         assert status == 400, "a removed voice still reads"
+
+    # A voices.json somebody broke costs the cloned voices, not the built-in ones,
+    # and is left for them to repair.
+    for broken in ("{not json", '{"voices": [{"name": "A", "speaker_emb": [{}]}]}'):
+        with data_dir(tmp / "clone-broken"):
+            (tmp / "clone-broken").mkdir(exist_ok=True)
+            path = tmp / "clone-broken" / "voices.json"
+            path.write_text(broken, encoding="utf-8")
+            assert post(base, {"text": "chào", "voice": "Stub B", "format": "wav"})[0] == 200
+            assert post(base, {"text": "chào", "format": "wav"})[0] == 200
+            status, _, answer = post(base, {"text": "chào", "voice": name, "format": "wav"})
+            assert status == 400 and "voices.json" in answer.decode(), answer
+            status, _, answer = request(f"{base}/api/voices")
+            info = json.loads(answer)
+            assert status == 200 and [v["name"] for v in info["voices"]] == ["Stub A", "Stub B"]
+            assert "voices.json" in info["cloneError"], info
+            status, body = clone_call(base, "POST", add, clip(5))
+            assert status == 400 and path.read_text(encoding="utf-8") == broken, body
     print("clones: enrolled into the data dir (no clip kept), listed, read with, "
           "400/401/415, removed")
 

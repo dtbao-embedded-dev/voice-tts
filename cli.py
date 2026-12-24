@@ -547,8 +547,9 @@ def cmd_voices(args: argparse.Namespace) -> int:
     else:
         app = local_engine(quiet=args.json)
         with contextlib.redirect_stdout(sys.stderr):
-            info = {"voices": app.all_voices(), "default": app.default_voice(),
-                    "sampleRate": app.SAMPLE_RATE, "maxChars": app.MAX_CHARS}
+            info = app.voices()
+    if info.get("cloneError"):
+        eprint(f"voice-tts: {info['cloneError']}")
     if args.json:
         print(json.dumps(info, ensure_ascii=False, indent=2))
         return 0

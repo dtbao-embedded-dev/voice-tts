@@ -1540,7 +1540,8 @@ async function boot() {
   pickVoice(known ? prefs.voice : info.default, false);
   els.playBtn.disabled = false;
   render();
-  setStatus('ready', 'Sẵn sàng');
+  if (info.cloneError) setStatus('error', info.cloneError);
+  else setStatus('ready', 'Sẵn sàng');
   els.text.focus();
 }
 

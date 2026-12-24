@@ -20,6 +20,10 @@ the release before it builds.
   snippet), left terms unread in text whose accents are separate characters (copied
   from macOS or a PDF), and stalled the server for seconds on long runs of digits,
   dashes or spaces.
+- A damaged `voices.json` made every reading with a named voice fail and the page not
+  open; the built-in voices now keep working and the app says what is wrong.
+- Cloning took a clip with no speech in it, or half a second of it, and a voice named
+  `.` or `..`, which could then never be removed.
 
 ## [0.12.0] - 2026-12-09
 
