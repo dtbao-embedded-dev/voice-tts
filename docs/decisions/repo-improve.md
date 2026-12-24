@@ -73,3 +73,52 @@ line. Adopted patterns are not listed: their record is the commit that landed th
 - Status: rejected
 - Reason: the owner chose to fix them on this side only (mW read as megawatts, µ dropped, 1-2m as a date, 0x as times, "gi" without its vowel, "năm năm" before a number word losing a five).
 - Superseded-by: none
+
+### 2026-12-24 — Run the Rust model on the GPU (Candle CUDA)
+- Upstream: https://github.com/vuisme/VieNeu-TTS-Rust@v0.2.6
+- Verdict: reject
+- Status: rejected
+- Reason: upstream's own figures put one stream at RTF 0.37-0.39 on an RTX 3060, slower than the same model on its CPU (0.18) and than PyTorch on CUDA here (0.30).
+- Superseded-by: none
+
+### 2026-12-24 — Take the whole upstream server, or its text front end
+- Upstream: https://github.com/vuisme/VieNeu-TTS-Rust@v0.2.6
+- Verdict: reject
+- Status: rejected
+- Reason: it bundles sea-g2p 0.10 while the pronunciation rules here are tuned to 0.11, and starting this app's Python costs 0.7 s in all; only the model was taken (`native/`, docs/rust-engine.md).
+- Superseded-by: none
+
+### 2026-12-24 — Read a sentence again when it opens too loud
+- Upstream: https://github.com/vuisme/VieNeu-TTS-Rust@v0.2.6
+- Verdict: reject
+- Status: rejected
+- Reason: measured here: no fewer lost consonants; the voices that lost them had faulty preset data, repaired in `presets.py`.
+- Superseded-by: none
+
+### 2026-12-24 — Trim the tail of a cloned voice's reference
+- Upstream: https://github.com/vuisme/VieNeu-TTS-Rust@v0.2.6
+- Verdict: reject
+- Status: rejected
+- Reason: measured here: no gain in likeness or in lost consonants.
+- Superseded-by: none
+
+### 2026-12-24 — Split the sampling of the codebook layers in the ONNX engine
+- Upstream: https://github.com/vuisme/VieNeu-TTS-Rust@v0.2.6
+- Verdict: reject
+- Status: rejected
+- Reason: measured here: no gain in speed. The Rust engine has it, as part of the code taken unchanged.
+- Superseded-by: none
+
+### 2026-12-24 — Emotion and EQ shaping of the finished audio
+- Upstream: https://github.com/vuisme/VieNeu-TTS-Rust@v0.2.6
+- Verdict: reject
+- Status: rejected
+- Reason: it changes the voice after the model instead of how the text is read, and nothing here asks for it.
+- Superseded-by: none
+
+### 2026-12-24 — The nano model at 24 kHz
+- Upstream: https://github.com/vuisme/VieNeu-TTS-Rust@v0.2.6
+- Verdict: reject
+- Status: rejected
+- Reason: half the sample rate of the present model, for a speed the q8 model already gives.
+- Superseded-by: none
