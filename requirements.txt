@@ -1,8 +1,13 @@
 # Server and CLI core - what a headless box (the Docker image) needs.
 # The desktop window adds requirements-desktop.txt on top of this.
 
-# Vietnamese/English TTS engine (v3 Turbo, torch-free ONNX CPU build).
-vieneu>=3.8.3
+# Vietnamese/English TTS engine (v3 Turbo, torch-free ONNX CPU build). Pinned:
+# app.py patches its text front end and respell.py is tuned to how this sea-g2p
+# reads, so a newer one changes pronunciations and must be measured first.
+vieneu==3.8.7
+sea-g2p==0.11.0
+# 1.0 dropped Tokenizer.encode, which vieneu 3.8.7 calls.
+tokenizers<1
 
 # MP3/OGG output. Already pulled in by vieneu; named here because app.py imports
 # it, and its wheels bundle a libsndfile with the LAME and Vorbis encoders.
