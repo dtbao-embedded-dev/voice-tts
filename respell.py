@@ -17,6 +17,8 @@ Standard library only, like ``lexicon.py``.
 from __future__ import annotations
 
 import re
+import unicodedata
+from bisect import bisect_right
 
 import lexicon
 
@@ -126,8 +128,9 @@ _QUANTITY = re.compile(
     rf"\s?(?P<unit>{_UNIT_ALT})(?!\w)")
 # "5V2A", "12V5A": two quantities run together; "3V3" (a 3.3 V rail) is not one.
 _GLUED = re.compile(rf"(?<=\d)(V|A)(?={NUM}(?:m?A|V)(?!\w))")
-# "3.3V/500mA": a slash between two quantities lists them, "Vcc/2" divides.
-_SLASH = re.compile(rf"({NUM}\s?(?:{_UNIT_ALT}))\s*/\s*(?={NUM}\s?(?:{_UNIT_ALT})(?!\w))")
+# "3.3V/500mA": a slash between two quantities lists them, "Vcc/2" divides. Only from
+# the start of a run of digits: trying each digit of a long one takes seconds.
+_SLASH = re.compile(rf"(?<!\d)({NUM}\s?(?:{_UNIT_ALT}))\s*/\s*(?={NUM}\s?(?:{_UNIT_ALT})(?!\w))")
 _FRACTION_W = re.compile(r"(?<![\w.,/])1/([2348])\s?W(?!\w)")
 _FRACTIONS = {"2": "một phần hai", "3": "một phần ba", "4": "một phần tư", "8": "một phần tám"}
 # Resistor value codes: 100R, 0R, 2R2 (R marks the ohms and the decimal point).
@@ -281,6 +284,11 @@ def _acronyms(text: str, keep: _Kept) -> str:
         text)
     text = _RAIL_SIGN.sub(lambda m: keep("vê cộng" if m[1] == "+" else "vê trừ"), text)
     caps = _caps_sentences(text)
+    caps_starts = [start for start, _ in caps]
+
+    def in_caps(at: int) -> bool:
+        i = bisect_right(caps_starts, at)
+        return i > 0 and at < caps[i - 1][1]
 
     def acronym(m: re.Match) -> str:
         token, at = m[0], m.start()
@@ -295,7 +303,7 @@ def _acronyms(text: str, keep: _Kept) -> str:
         lead = before[1] if before and m.string[before.end():at].strip() == "" else ""
         if lead.lower() in _ROMAN_LEADS and _ROMAN.fullmatch(token):
             return token
-        if any(s <= at < e for s, e in caps) and _VI_SYLLABLE.fullmatch(token.lower()):
+        if in_caps(at) and _VI_SYLLABLE.fullmatch(token.lower()):
             return token
         standalone = at == 0 or m.string[at - 1].isspace()
         # "chân D4" is a board pin, Arduino style; a lone D4 is a diode.
@@ -343,18 +351,19 @@ _NO_VOWEL = re.compile(r"[^aeiouyAEIOUY]+")
 
 _URL = re.compile(r"(?i)(?<![\w.])(https?|ftp|mqtts?|wss?)://([^\s\"'<>()]+)")
 _PATH = re.compile(r"(?<![\w/.])(/[\w.\-]+(?:/[\w.\-]+)*)/?(?![\w/])")
-_DIR = re.compile(r"(?<![\w/])([\w.\-]+)/(?=\s|$)")
+_DIR = re.compile(r"[\w.\-]+(?:/(?=\s|$))?")
+_INNER_PART = re.compile(r"[.\-].")
 # File extensions said as a word, or their own way; any other is spelled with English
 # letter names (.c xi, .cpp xi pi pi).
 _EXT_WORDS = {"bin", "elf", "json", "yaml", "log", "hex", "map", "ini", "conf", "bat",
               "defaults", "html"}
 _EXT_SAY = {"py": "pai", "txt": "ti ích ti", "exe": "i ích i", "ino": "i nô", "cmake": "xi make"}
-_FILE = re.compile(
-    r"(?<![\w.])([\w\-]*)\.(c|h|cpp|hpp|cc|py|sh|txt|bin|elf|json|yaml|yml|md|csv|ino|ld|mk|"
+_FILE_EXT = re.compile(
+    r"\.(c|h|cpp|hpp|cc|py|sh|txt|bin|elf|json|yaml|yml|md|csv|ino|ld|mk|"
     r"cmake|ini|cfg|conf|log|hex|uf2|map|so|dll|exe|bat|ps1|js|ts|html|css|xml|defaults)(?![\w.])")
 _VERSION = re.compile(r"(?<![\w.])[vV](\d+(?:\.\d+)+)(?![\w.])")
 _PORT = re.compile(r"(?i)\b(port|cổng)\s+(\d{4,5})(?![\w.,])")
-_NOT_EQUAL = re.compile(r"\s*!=\s*")
+_NOT_EQUAL = re.compile(r"(?:(?<!\s)\s+)?!=\s*")
 _ASCII_WORD = re.compile(r"\b[A-Za-z]+\b")
 # A whole number, not part of a name or of a decimal: 2048 in "(task, 2048, NULL)".
 _INTEGER = re.compile(r"(?<!\w)(?<!\d[.,])\d+(?!\w|[.,]\d)")
@@ -391,6 +400,27 @@ def _code_name(name: str, user, keep: _Kept) -> str:
     return " ".join(_code_part(p, user, keep) for p in _IDENT_PARTS.findall(name))
 
 
+def _files(text: str, say) -> str:
+    """``text`` with each file name replaced by ``say(stem, extension)``.
+
+    The stem is looked for backwards from the extension. One pattern for both tries
+    a long run of dashes again from each of them, which takes seconds.
+    """
+    out, done = [], 0
+    for m in _FILE_EXT.finditer(text):
+        start = m.start()
+        while start > done and (text[start - 1] in "-_" or text[start - 1].isalnum()):
+            start -= 1
+        if start and (text[start - 1] in "._" or text[start - 1].isalnum()):
+            # "a.b-c.h": what follows a dot is no name of its own, bar after a dash.
+            start = text.find("-", start, m.start()) + 1
+            if not start:
+                continue
+        out += text[done:start], say(text[start:m.start()], m[1])
+        done = m.end()
+    return "".join(out) + text[done:]
+
+
 def _code(text: str, user, keep: _Kept) -> str:
     # A line of code or log with no Vietnamese in it puts sea_g2p in English mode,
     # where 2048 is "two thousand forty eight": its numbers are said digit by digit.
@@ -408,15 +438,21 @@ def _code(text: str, user, keep: _Kept) -> str:
     text = _URL.sub(url, text)
     text = _PATH.sub(lambda m: " ".join(
         f"{keep('gạch chéo')} {_code_name(p, user, keep)}" for p in m[1].split("/") if p), text)
-    text = _DIR.sub(r"\1", text)
 
-    def file(m: re.Match) -> str:
-        ext = m[2].lower()
+    def directory(m: re.Match) -> str:
+        # "main/" loses its slash; what follows another slash ("/main/") is a path.
+        name = m[0].removesuffix("/")
+        after_slash = m.start() and m.string[m.start() - 1] == "/"
+        return m[0] if after_slash and not _INNER_PART.search(name) else name
+
+    text = _DIR.sub(directory, text)
+
+    def file(name: str, ext: str) -> str:
         say = _EXT_SAY.get(ext) or (ext if ext in _EXT_WORDS else _spell_lower(ext))
-        name = f"{_code_name(m[1], user, keep)} " if m[1] else ""
+        name = f"{_code_name(name, user, keep)} " if name else ""
         return f"{name}{keep(f'chấm {say}')}"
 
-    text = _FILE.sub(file, text)
+    text = _files(text, file)
     text = _VERSION.sub(lambda m: f"{keep('vi')} {m[1]}", text)
     text = _PORT.sub(lambda m: f"{m[1]} {keep(' '.join(digit_words(m[2])))}", text)
     text = _NOT_EQUAL.sub(lambda m: f" {keep('khác')} ", text)
@@ -426,6 +462,10 @@ def _code(text: str, user, keep: _Kept) -> str:
 # ---------------------------------------------------------------- entry point
 
 def _unicode(text: str) -> str:
+    """``text`` as the rules expect it. Text copied from macOS or a PDF can carry its
+    marks as characters of their own, which no rule here matches. Icon fonts use the
+    range the placeholders live in; an icon is not read, so it is dropped."""
+    text = _KEPT.sub(" ", unicodedata.normalize("NFC", text))
     # U+2212 MINUS SIGN: sea_g2p drops it, so −40°C would lose its sign.
     return text.replace("−", "-")
 
@@ -447,7 +487,9 @@ def special(text: str, user=()) -> str:
     the user and the built-in lexicon say wins over every rule. ``<en>`` spans are
     left as they are.
     """
-    parts = lexicon._EN_SPAN.split(text)
+    user = [{**e, "word": unicodedata.normalize("NFC", e["word"]), "say": _unicode(e["say"])}
+            for e in user]
+    parts = lexicon.split_en(text)
     for i in range(0, len(parts), 2):  # odd indexes are the <en> spans
         parts[i] = _rewrite(parts[i], user)
     return "".join(parts)

@@ -16,6 +16,10 @@ the release before it builds.
 - A model that failed to load - no network on the first start, say - stayed failed
   until a restart, and readings answered a bare 500. The app now tries again by
   itself, and the page and the API (503) say why meanwhile.
+- "Đọc đặc biệt" failed on text with icon-font characters (a prompt or a Nerd Font
+  snippet), left terms unread in text whose accents are separate characters (copied
+  from macOS or a PDF), and stalled the server for seconds on long runs of digits,
+  dashes or spaces.
 
 ## [0.12.0] - 2026-12-09
 

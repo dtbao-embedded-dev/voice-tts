@@ -1035,6 +1035,44 @@ def check_terms() -> None:
     print("terms: " + ", ".join(f"{n} {state}" for state, n in counts.items()))
 
 
+def check_hostile_text() -> None:
+    """``special`` on text nobody tuned it for: icon-font characters from the very
+    range the placeholders use, decomposed Vietnamese, and long runs of one
+    character, which must not hold the interpreter - and every listener - for seconds."""
+    import unicodedata
+
+    import respell
+
+    for icon in ("\U000F0000", "\U000F0001", "\U000F0A0A", "\ue0a0"):
+        said = respell.special(f"{icon} Mở UART nhé")
+        plain = respell.special("Mở UART nhé")
+        assert said.replace(icon, "").split() == plain.split(), (icon, said)
+    word = [{"word": "abc", "say": "\U000F0000 xyz", "matchCase": False}]
+    assert "xyz" in respell.special("abc", word)
+
+    text = "điện trở 1M, tụ gốm 104, lớp 5A"
+    user = [{"word": "điện tử", "say": "đi en tử", "matchCase": False}]
+    split = unicodedata.normalize("NFD", text)
+    assert split != text and respell.special(split) == respell.special(text), \
+        respell.special(split)
+    assert respell.special(unicodedata.normalize("NFD", "mạch điện tử"), user) == "mạch đi en tử"
+
+    runs = ("0", "5", "-", ".", " ", "\n", "_", "a", "A", "=-", "1-", "0.", "5V", "/a", "-/", ".-",
+            "<en>", "NÀY AB.")
+    slowest = max((min(_seconds(respell.special, (run * 20_000)[:20_000]) for _ in range(2)), run)
+                  for run in runs)
+    # Up to 0.2 s on an i5-14600K; what this is here to catch took 6 s and more.
+    assert slowest[0] < 1.5, f"20 000 characters of {slowest[1]!r} took {slowest[0]:.2f} s"
+    print("hostile text: icons, NFD and 20 000-character runs all go through special")
+
+
+def _seconds(func, *args) -> float:
+    """The CPU time ``func`` takes, so a busy machine does not fail a check."""
+    begun = time.thread_time()
+    func(*args)
+    return time.thread_time() - begun
+
+
 def lexicon_call(base: str, method: str, body=None, headers: dict | None = None):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(f"{base}/api/lexicon", data=data, method=method,
@@ -1731,6 +1769,7 @@ def run_checks() -> int:
     check_install_files()
     check_named_exe()
     check_terms()
+    check_hostile_text()
     check_engine_threads()
     check_model_precision()
     check_build_variants()

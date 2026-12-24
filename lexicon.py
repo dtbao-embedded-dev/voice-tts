@@ -158,6 +158,7 @@ USER_FILE = "lexicon.json"
 MAX_ENTRIES, MAX_WORD, MAX_SAY = 500, 64, 128
 
 _EN_SPAN = re.compile(r"(<en>.*?</en>)", re.IGNORECASE | re.DOTALL)
+_EN_CLOSE = re.compile(r"</en>", re.IGNORECASE)
 _save_lock = threading.Lock()
 
 
@@ -247,6 +248,16 @@ def _matcher(user: tuple[tuple[str, str, bool], ...]):
     return re.compile(rf"(?<!\w)(?:{alternatives})(?!\w)"), [s for _, s, _ in words]
 
 
+def split_en(text: str) -> list[str]:
+    """``text`` cut at its ``<en>`` spans, which land on the odd indexes."""
+    # Past the last closing tag nothing can match, yet each "<en>" there would be
+    # tried to the end of the text.
+    end = max((m.end() for m in _EN_CLOSE.finditer(text)), default=0)
+    parts = _EN_SPAN.split(text[:end])
+    parts[-1] += text[end:]
+    return parts
+
+
 def sub(text: str, user=(), wrap=lambda say: say) -> str:
     """``text`` with every lexicon word replaced by ``wrap(its spelling)``.
 
@@ -261,7 +272,7 @@ def apply(text: str, user=()) -> str:
 
     ``user`` is a list of ``{"word", "say", "matchCase"}`` laid over the built-ins.
     """
-    parts = _EN_SPAN.split(text)
+    parts = split_en(text)
     for i in range(0, len(parts), 2):  # odd indexes are the <en> spans
         parts[i] = sub(parts[i], user)
     return "".join(parts)
