@@ -335,7 +335,7 @@ const canRecord = !!(window.isSecureContext && navigator.mediaDevices
 function showClone(open) {
   els.clonePanel.hidden = !open;
   els.cloneBtn.setAttribute('aria-expanded', String(open));
-  if (!open && rec) stopRecording(false);
+  if (!open) { recAsking = null; stopRecording(false); }
   if (open) {
     showScript();
     els.cloneName.focus();
@@ -349,7 +349,14 @@ function resetClone() {
   cloneError('');
 }
 
+// Set while the browser is asked for the microphone, which can take seconds (its
+// permission prompt): a second click must not open a second stream nobody stops,
+// and one that arrives after the panel was closed is let go.
+let recAsking = null;
+
 async function startRecording() {
+  if (recAsking) return;
+  const asking = recAsking = {};
   cloneError('');
   // The speakers would end up in the clip: hush whatever this window plays.
   if (player.playing) pause();
@@ -369,9 +376,16 @@ async function startRecording() {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     }
   } catch (e) {
+    if (recAsking !== asking) return;
+    recAsking = null;
     cloneError(VoiceText.micProblem(e && e.name));
     return;
   }
+  if (recAsking !== asking) {
+    stream.getTracks().forEach((t) => t.stop());
+    return;
+  }
+  recAsking = null;
   const actx = new AudioContext();
   const source = actx.createMediaStreamSource(stream);
   // ScriptProcessor rather than an AudioWorklet: no module file to serve, and a

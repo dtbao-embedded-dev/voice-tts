@@ -28,6 +28,8 @@ the release before it builds.
   reading failed; the new file now takes its place only once complete. A cut
   connection or a text file that is not UTF-8 is one line, not a traceback, and
   UTF-16 files (Notepad's "Unicode") are read.
+- A double click on *Ghi âm*, or closing the panel while the browser was still asking
+  for the microphone, left the microphone on after *Dừng*.
 
 ## [0.12.0] - 2026-12-09
 
