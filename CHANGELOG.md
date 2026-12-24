@@ -30,6 +30,9 @@ the release before it builds.
   UTF-16 files (Notepad's "Unicode") are read.
 - A double click on *Ghi âm*, or closing the panel while the browser was still asking
   for the microphone, left the microphone on after *Dừng*.
+- The voices Thái Sơn, Thanh Bình and Thiện Minh no longer swallow the first consonant
+  of a sentence that opens with ph, s, kh or x ("ần mềm" for "Phần mềm"): from 22, 15
+  and 8 of 48 readings to none.
 
 ## [0.12.0] - 2026-12-09
 

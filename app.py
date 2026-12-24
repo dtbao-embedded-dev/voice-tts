@@ -38,6 +38,7 @@ from pydantic import BaseModel
 
 import clones
 import lexicon
+import presets
 import respell
 
 SAMPLE_RATE = 48_000
@@ -291,6 +292,7 @@ def _load_engine():
         # device="cpu" keeps vieneu on its ONNX engine even where torch is installed.
         with onnx_sessions_on(device):
             tts = Vieneu(device="cpu", precision=MODEL_PRECISION, threads=ENGINE_THREADS)
+    presets.apply(tts)
     _device = device
     _turns.resize(slots)
     print(f"engine on {device}, {slots} readings at once", file=sys.stderr, flush=True)

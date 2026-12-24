@@ -1397,6 +1397,10 @@ def check_install_files() -> None:
                 if mod in ours and mod != "tray" and name != "tray.py":
                     assert f"!{mod}.py" in docker_context,                         f"{name} imports {mod}, which .dockerignore keeps out of the image"
                     assert f" {mod}.py " in docker_copy,                         f"{name} imports {mod}, which the Dockerfile does not COPY"
+    # presets.py reads its data file on every load of the model.
+    assert "presets.json" in tool_install.APP_FILES and "!presets.json" in docker_context
+    assert " presets.json " in docker_copy
+    assert "presets.json" in (ROOT / "docs/scripts/tool-build.py").read_text(encoding="utf-8")
     print("install: tool-install.py and the Docker image carry every module the app imports")
 
 
@@ -1458,6 +1462,39 @@ def check_named_exe() -> None:
         assert os.path.samefile(prefix, target.venv), f"runs outside the venv: {prefix}"
         assert os.path.samefile(executable, exe), f"a child interpreter ran: {executable}"
     print("named exe: voice-tts.exe, 'Voice TTS' + app icon, the venv in-process, rebuilt in place")
+
+
+def check_presets() -> None:
+    """The repaired presets are changed only while they are the ones it was made for."""
+    import presets
+
+    fixes = json.loads(presets.DATA.read_text(encoding="utf-8"))["repairs"]
+    assert [f["name"] for f in fixes] == ["Thái Sơn", "Thanh Bình", "Thiện Minh"]
+
+    class Engine:
+        def __init__(self, shift: float) -> None:
+            self.voices = {f["name"]: {
+                "speaker_emb": np.array([x + shift for x in f["was"]] + [0.0] * 188),
+                "codes": np.zeros((f["frames"], 16), dtype=np.int64)} for f in fixes[1:]}
+
+        def resolve_voice_name(self, name):
+            return name if name in self.voices else None
+
+        def get_preset_voice(self, name):
+            return self.voices[name]
+
+    engine = Engine(0.0)  # and one of the three is not there at all
+    presets.apply(engine)
+    for fix in fixes[1:]:
+        voice = engine.voices[fix["name"]]
+        assert np.allclose(voice["speaker_emb"], fix["speaker_emb"]), fix["name"]
+        assert voice["speaker_emb"].shape == (192,) and voice["speaker_emb"].dtype == np.float32
+        assert len(voice["codes"]) == fix["frames"] - fix["skip"], fix["name"]
+    engine = Engine(0.01)
+    presets.apply(engine)
+    for fix in fixes[1:]:
+        assert len(engine.voices[fix["name"]]["codes"]) == fix["frames"], "a newer preset changed"
+    print("presets: the three faulty ones are repaired, a preset that changed is left alone")
 
 
 def check_engine_threads() -> None:
@@ -1864,6 +1901,7 @@ def run_checks() -> int:
     check_named_exe()
     check_terms()
     check_hostile_text()
+    check_presets()
     check_engine_threads()
     check_model_precision()
     check_build_variants()

@@ -284,6 +284,7 @@ def package(server_only: bool = False) -> Path:
            "--console" if server_only else "--windowed",
            "--name", exe.stem, *icon_flags,
            "--add-data", f"web{os.pathsep}web",
+           "--add-data", f"presets.json{os.pathsep}.",
            "--add-data", f"{stage}{os.pathsep}hf"]
     for mod in COLLECT:
         cmd += ["--collect-all", mod]
