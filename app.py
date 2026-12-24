@@ -752,8 +752,11 @@ def encode_audio(audio: np.ndarray, fmt: str) -> bytes:
 
     container, codec, _ = ENCODINGS[fmt]
     buf = io.BytesIO()
-    soundfile.write(buf, np.clip(audio, -1.0, 1.0), SAMPLE_RATE, format=container,
-                    subtype=codec)
+    with soundfile.SoundFile(buf, "w", SAMPLE_RATE, 1, format=container, subtype=codec) as out:
+        # A second at a time: libvorbis works on the stack, and a minute of audio
+        # handed over at once overflows it, which ends the process.
+        for at in range(0, len(audio), SAMPLE_RATE):
+            out.write(np.clip(audio[at:at + SAMPLE_RATE], -1.0, 1.0))
     return buf.getvalue()
 
 

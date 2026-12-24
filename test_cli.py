@@ -1542,6 +1542,20 @@ def check_short_questions() -> None:
     print("short questions: they keep their question mark, statements are as before")
 
 
+def check_long_ogg() -> None:
+    """Five minutes as OGG. Handed over in one piece, the encoder overflows the stack
+    and takes the whole process with it - so this runs in one of its own."""
+    code = ("import numpy as np, app, threading\n"
+            "audio = np.random.default_rng(0).normal(0, .1, 5 * 60 * 48000).astype('f4')\n"
+            "def work(): print(len(app.encode_audio(audio, 'ogg')))\n"
+            "t = threading.Thread(target=work); t.start(); t.join()")
+    done = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True,
+                          cwd=Path(app.__file__).parent, timeout=120)
+    assert done.returncode == 0 and int(done.stdout.split()[-1]) > 100_000, \
+        f"encoding a long OGG ended the process: {done.returncode:#x} {done.stderr[-200:]}"
+    print("long OGG: five minutes encode without ending the process")
+
+
 def check_pause_tags() -> None:
     """``[nghỉ 0.8s]`` is that much silence, whatever the speed; other brackets are text."""
     import unicodedata
@@ -1995,6 +2009,7 @@ def run_checks() -> int:
     check_presets()
     check_short_questions()
     check_pause_tags()
+    check_long_ogg()
     check_engine_threads()
     check_model_precision()
     check_build_variants()

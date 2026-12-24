@@ -19,6 +19,8 @@ the release before it builds.
 
 ### Fixed
 
+- Saving a reading of about a minute or more as OGG closed the app, or the server, on
+  the spot: the encoder ran out of stack. It is now given the audio in small pieces.
 - The window left a different silence after every sentence, 0.2 to 0.5 s and the same
   between two paragraphs. It is now 0.5 s, 0.7 s at a line break, shorter at a higher
   speed: what the engine leaves when it reads the text in one go.
