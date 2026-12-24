@@ -1,7 +1,7 @@
 # Voice TTS
 
 [![CI](https://github.com/dtbao-embedded-dev/voice-tts/actions/workflows/ci.yml/badge.svg)](https://github.com/dtbao-embedded-dev/voice-tts/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.12.0-blue)](https://github.com/dtbao-embedded-dev/voice-tts/releases)
+[![Version](https://img.shields.io/badge/version-0.13.0-blue)](https://github.com/dtbao-embedded-dev/voice-tts/releases)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 Desktop app that reads mixed Vietnamese/English text aloud, powered by
@@ -224,7 +224,7 @@ binary to unpack into on every start.
 ```sh
 # on the Linux box; without gh, download both files from the release page
 mkdir -p ~/voice-tts-bin/tmp ~/voice-tts-bin/data && cd ~/voice-tts-bin
-gh release download v0.12.0 -R dtbao-embedded-dev/voice-tts -p voice-tts-linux-x86_64 -p SHA256SUMS
+gh release download v0.13.0 -R dtbao-embedded-dev/voice-tts -p voice-tts-linux-x86_64 -p SHA256SUMS
 grep voice-tts-linux-x86_64 SHA256SUMS | sha256sum -c && chmod +x voice-tts-linux-x86_64
 echo "VOICE_TTS_TOKEN=$(openssl rand -hex 16)" > .env && chmod 600 .env
 ```
@@ -386,9 +386,10 @@ engine's RTF was 0.21 with 2, 0.16 with 4 to 6, 0.15 with 8 and 0.14 with 14; th
 one was at its best with 6 and slower past 8.
 
 After 5 minutes with nothing read, the server drops the model and hands its
-memory back (i5-14600K, fp32: 1.2 GB working set loaded, 0.14 GB dropped); the
-next reading loads it again, in under a second (4-7 s with the ONNX engine). `/api/status` stays `ready`
-meanwhile, with `"loaded": false`, and the voice list is still served.
+memory back (i5-14600K: a working set of 0.53 GB after a reading, 0.15 GB dropped); the
+next reading loads it again, in under a second (4-7 s with the ONNX engine).
+`/api/status` stays `ready` meanwhile, with `"loaded": false`, and the voice list is
+still served.
 `VOICE_TTS_IDLE_UNLOAD=<seconds>` changes the wait; `0` keeps the model loaded.
 
 Every reading logs three lines on stderr, whatever `--log-level` says - under
@@ -412,7 +413,7 @@ listener left) or `error ... error=<exception>`. The text is not logged unless
 | Endpoint | Response |
 | --- | --- |
 | `GET /api/status` | `{"state": "loading" \| "ready" \| "error"}` while the model warms up; once ready, `"device": "cpu"`, `"engine": "rust" \| "onnx"`, and `"loaded": false` while the model is dropped for being idle |
-| `GET /api/version` | `{"version": "0.12.0"}` - the version the server runs (`voice-tts --version` is the CLI's own) |
+| `GET /api/version` | `{"version": "0.13.0"}` - the version the server runs (`voice-tts --version` is the CLI's own) |
 | `GET /api/voices` | the 33 preset voices with region, gender and description, then the cloned ones (`"cloned": true`), the default voice, `sampleRate` and `maxChars` |
 | `POST /api/voices/clone?name=<name>&filename=<file>` | clones a voice from the body (an audio file, `application/octet-stream`, at most 20 MB, at least 3 s); `filename` lends only its extension. Answers the new voice entry; `400` for a taken name, a short or unreadable clip |
 | `DELETE /api/voices/<name>` | forgets a cloned voice; `404` for a preset or an unknown name |
@@ -531,7 +532,7 @@ The other endpoints take the same header:
 ```bash
 curl -H "Authorization: Bearer <token>" http://<host>:8760/api/voices   # names to use as "voice"
 curl -H "Authorization: Bearer <token>" http://<host>:8760/api/status   # {"state": "ready", "loaded": true}
-curl -H "Authorization: Bearer <token>" http://<host>:8760/api/version  # {"version": "0.12.0"}
+curl -H "Authorization: Bearer <token>" http://<host>:8760/api/version  # {"version": "0.13.0"}
 ```
 
 ### OpenAI clients
