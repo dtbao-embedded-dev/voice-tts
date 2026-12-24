@@ -14,6 +14,7 @@ import gc
 import hmac
 import io
 import itertools
+import math
 import os
 import socket
 import sys
@@ -25,6 +26,7 @@ from contextlib import asynccontextmanager, closing, contextmanager
 from pathlib import Path
 from typing import Literal
 
+import anyio
 import numpy as np
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
@@ -872,8 +874,42 @@ def _wait_streams_drained(tts, timeout: float = 5.0) -> None:
         time.sleep(0.01)
 
 
+# Readings admitted at once, being read or waiting; one more is answered 503. A
+# waiting reading holds a thread, so the queue needs an end.
+MAX_QUEUED = 200
+_admitted = 0
+_admitted_lock = threading.Lock()
+
+# Whatever may wait for a turn runs on threads of its own. On anyio's shared 40, as
+# many waiting readings left none to fetch the next chunk of the ones holding the
+# turns, so no turn ever ended and the server hung for good.
+_reading_threads = anyio.CapacityLimiter(math.inf)
+
+
+async def in_reading_thread(func, *args):
+    """``func(*args)`` on a thread that may wait for a turn."""
+    return await anyio.to_thread.run_sync(func, *args, limiter=_reading_threads)
+
+
+def admit_reading() -> None:
+    """Take a place in the queue, or raise the 503; ``release_reading`` gives it back."""
+    global _admitted
+    with _admitted_lock:
+        if _admitted >= MAX_QUEUED:
+            raise HTTPException(503, "Đang có quá nhiều lượt đọc, hãy thử lại sau ít phút.",
+                                headers={"Retry-After": "30"})
+        _admitted += 1
+
+
+def release_reading() -> None:
+    global _admitted
+    with _admitted_lock:
+        _admitted -= 1
+
+
 class ClosingStream(StreamingResponse):
-    """A ``StreamingResponse`` that closes its generator however the response ends.
+    """An admitted reading's stream: each chunk is fetched on a reading thread, and
+    however the response ends its generator is closed and its place given back.
 
     When the listener hangs up, Starlette stops iterating and skips the
     background task, leaving the generator open until the garbage collector
@@ -881,18 +917,26 @@ class ClosingStream(StreamingResponse):
     """
 
     def __init__(self, content, **kwargs) -> None:
-        super().__init__(content, **kwargs)
+        async def chunks():
+            # None ends it: StopIteration cannot cross from the thread into a coroutine.
+            while (chunk := await in_reading_thread(next, content, None)) is not None:
+                yield chunk
+
+        super().__init__(chunks(), **kwargs)
         self._source = content
 
     async def __call__(self, scope, receive, send) -> None:
         try:
             await super().__call__(scope, receive, send)
         finally:
-            await run_in_threadpool(self._source.close)
+            release_reading()
+            # Shielded: a cancelled request would otherwise skip the close.
+            with anyio.CancelScope(shield=True):
+                await in_reading_thread(self._source.close)
 
 
 @app.post("/api/tts/stream")
-def tts_stream(req: SpeakRequest, request: Request):
+async def tts_stream(req: SpeakRequest, request: Request):
     """Stream raw float32 LE samples at 48 kHz as they are generated.
 
     ``speed`` scales the duration and leaves the pitch where it is, so the
@@ -902,8 +946,20 @@ def tts_stream(req: SpeakRequest, request: Request):
     any player opens: the whole reading is synthesized first, then sent as one
     file with its real length in ``Content-Length``.
     """
+    admit_reading()
+    response = None
     try:
-        client = request.client.host if request.client else "-"
+        response = await in_reading_thread(_read_aloud, req,
+                                           request.client.host if request.client else "-")
+        return response
+    finally:
+        if not isinstance(response, ClosingStream):  # that one gives its place back itself
+            release_reading()
+
+
+def _read_aloud(req: SpeakRequest, client: str) -> Response:
+    """The response to ``req``: the whole file, or a stream still to be generated."""
+    try:
         _, chunks = synthesize(req.text, req.voice, req.speed, req.pronunciation,
                                origin=f"client={client} format={req.format}",
                                whole=req.format != "f32")
@@ -1059,7 +1115,7 @@ async def voice_clone(request: Request, name: str, filename: str = "") -> dict:
         raise HTTPException(400, "Chưa có file mẫu giọng.")
     suffix = Path(filename).suffix.lower()
     try:
-        record = await run_in_threadpool(_enroll_clip, body, name,
+        record = await in_reading_thread(_enroll_clip, body, name,
                                          suffix if suffix in CLONE_SUFFIXES else "")
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None

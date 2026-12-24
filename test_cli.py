@@ -439,6 +439,45 @@ def check_turns(base: str) -> None:
           "the rest in arrival order, a hang-up hands the turn on")
 
 
+def check_burst(base: str) -> None:
+    """More readings than the server has worker threads (anyio's 40): the ones
+    waiting their turn must not hold the threads the ones being heard run on, or
+    nothing ever finishes. Past ``MAX_QUEUED`` a new one is refused, not queued."""
+    stub, queued = app._engine, app.MAX_QUEUED
+    app._engine = SlowEngine(chunks=4, delay=0.01)
+    results: list[int] = []
+
+    def read(fmt: str) -> None:
+        results.append(post(base, {"text": "một câu đủ dài để đọc", "format": fmt})[0])
+
+    def burst(count: int) -> None:
+        results.clear()
+        threads = [threading.Thread(target=read, args=(("f32", "wav")[i % 2],), daemon=True)
+                   for i in range(count)]
+        for thread in threads:
+            thread.start()
+        time.sleep(0.2)
+        begun = time.monotonic()
+        assert request(f"{base}/api/status")[0] == 200
+        assert time.monotonic() - begun < 1, "a full queue kept /api/status waiting"
+        for thread in threads:
+            thread.join(10)
+
+    try:
+        burst(60)
+        assert results == [200] * 60, f"{results.count(200)} of 60 readings finished"
+        app.MAX_QUEUED = 5
+        burst(20)
+        assert len(results) == 20 and set(results) == {200, 503}, results
+        app.MAX_QUEUED = queued
+        burst(3)
+        assert results == [200] * 3, f"the refused ones kept their places: {results}"
+    finally:
+        app._engine, app.MAX_QUEUED = stub, queued
+    print("burst: 60 readings at once all finish and /api/status answers meanwhile; "
+          "past MAX_QUEUED a new one gets 503")
+
+
 class GraphEngine(SlowEngine):
     """SlowEngine whose ``infer`` records what else ran beside it: on CUDA a
     whole reading may capture a graph, and nothing may run on the GPU meanwhile."""
@@ -1674,6 +1713,7 @@ def run_checks() -> int:
         check_remote(base, Path(tmp))
         check_wav_format(base)
         check_turns(base)
+        check_burst(base)
         check_reading_log(base)
         check_idle_unload(base)
         check_numba_cache(Path(tmp))

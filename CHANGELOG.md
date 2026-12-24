@@ -8,6 +8,12 @@ the release before it builds.
 
 ## [Unreleased]
 
+### Fixed
+
+- About 40 readings waiting at once froze the server for good: the waiting ones held
+  every worker thread, and the ones being read had none left to go on with. Readings
+  now run on threads of their own; past 200 a new one is answered 503.
+
 ## [0.12.0] - 2026-12-09
 
 ### Changed
