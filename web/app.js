@@ -1518,7 +1518,9 @@ async function boot() {
       continue;
     }
     if (s.state === 'ready') break;
-    if (s.state === 'error') { setStatus('error', 'Không tải được model'); return; }
+    // The server tries the load again by itself, so keep watching.
+    if (s.state === 'error') setStatus('error', `Không tải được model, đang thử lại: ${s.detail}`);
+    else setStatus('loading', 'Đang tải model…');
     await new Promise((r) => setTimeout(r, 1000));
   }
 

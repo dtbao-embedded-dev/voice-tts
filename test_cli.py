@@ -607,6 +607,42 @@ def check_idle_unload(base: str) -> None:
           "under a reading; status and voice list unaffected, the next reading reloads")
 
 
+def check_load_failure(base: str) -> None:
+    """A model that will not load says why, on every route that needs it, and is
+    tried again: a download that failed must not need a restart of the app."""
+    saved = (app._engine, app._load_engine, app._engine_error, app._engine_failed_at,
+             app._engine_loaded_once, app._presets, app._default, app.LOAD_RETRY)
+    attempts = []
+
+    def load():
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise OSError("mạng hỏng")
+        return StubEngine()
+
+    app._engine, app._load_engine, app._engine_loaded_once = None, load, False
+    app._presets = app._default = None
+    app.LOAD_RETRY = 60.0
+    try:
+        for status, body in ((lambda r: (r[0], r[2]))(post(base, {"text": "xin chào"})),
+                             (lambda r: (r[0], r[2]))(request(f"{base}/api/voices"))):
+            assert status == 503 and "mạng hỏng" in json.loads(body)["detail"], (status, body)
+        assert len(attempts) == 1, "a burst of requests must not each repeat a failed load"
+        state = json.loads(request(f"{base}/api/status")[2])
+        assert state["state"] == "error" and "mạng hỏng" in state["detail"], state
+
+        # The app tries again by itself, until it loads.
+        app.LOAD_RETRY = app._engine_failed_at = 0.0
+        app._warm()
+        assert len(attempts) == 3, attempts
+        assert json.loads(request(f"{base}/api/status")[2])["state"] == "ready"
+        assert post(base, {"text": "xin chào"})[0] == 200
+    finally:
+        (app._engine, app._load_engine, app._engine_error, app._engine_failed_at,
+         app._engine_loaded_once, app._presets, app._default, app.LOAD_RETRY) = saved
+    print("load failure: 503 with the reason on every route, tried again until it loads")
+
+
 def check_reading_log(base: str) -> None:
     """Every reading leaves queue, start and end lines on stderr - whatever the
     uvicorn log level - and the text itself only with VOICE_TTS_LOG_TEXT=1."""
@@ -1714,6 +1750,7 @@ def run_checks() -> int:
         check_wav_format(base)
         check_turns(base)
         check_burst(base)
+        check_load_failure(base)
         check_reading_log(base)
         check_idle_unload(base)
         check_numba_cache(Path(tmp))

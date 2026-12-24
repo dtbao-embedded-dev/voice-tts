@@ -169,6 +169,7 @@ MODEL_PRECISION = "fp32"
 
 _engine = None
 _engine_error: str | None = None
+_engine_failed_at = 0.0  # time.monotonic() of the load that set _engine_error
 _engine_lock = threading.Lock()
 _engine_used = 0.0  # time.monotonic() of the last engine() call
 _engine_loaded_once = False
@@ -305,21 +306,42 @@ def _capture_stream_graph(tts) -> None:
         pass
 
 
+# Seconds before a load that failed is tried again; requests meanwhile get its error.
+LOAD_RETRY = 15.0
+
+
+class EngineUnavailable(RuntimeError):
+    """The model did not load; the message says why, for the user to read."""
+
+
+@app.exception_handler(EngineUnavailable)
+async def engine_unavailable(_: Request, exc: EngineUnavailable) -> JSONResponse:
+    return JSONResponse({"detail": str(exc)}, status_code=503,
+                        headers={"Retry-After": f"{LOAD_RETRY:.0f}"})
+
+
 def engine():
     """Return the shared VieNeu engine, loading it on first use.
 
     Loading pulls the v3 Turbo weights from the HuggingFace cache (downloading
     them on a cold machine), so it happens once and is shared by all requests -
     until ``unload_if_idle`` drops it, and then once more on the next use.
+
+    Raises ``EngineUnavailable`` when it does not load. For ``LOAD_RETRY`` seconds
+    after that every call raises the same at once, so a queue of requests does
+    not each wait out another failing load.
     """
-    global _engine, _engine_error, _engine_used, _engine_loaded_once
+    global _engine, _engine_error, _engine_failed_at, _engine_used, _engine_loaded_once
     with _engine_lock:
         if _engine is None:
+            if _engine_error is not None and time.monotonic() - _engine_failed_at < LOAD_RETRY:
+                raise EngineUnavailable(f"Không tải được model: {_engine_error}")
             try:
                 _engine = _load_engine()
             except Exception as exc:  # surfaced to the UI via /api/status
                 _engine_error = f"{type(exc).__name__}: {exc}"
-                raise
+                _engine_failed_at = time.monotonic()
+                raise EngineUnavailable(f"Không tải được model: {_engine_error}") from exc
             _engine_error = None
             _engine_loaded_once = True
         _engine_used = time.monotonic()
@@ -688,14 +710,19 @@ def encode_audio(audio: np.ndarray, fmt: str) -> bytes:
 
 
 def _warm() -> None:
-    try:
-        engine()
-        # Read the voice list now, while the model is loaded: a page opened
-        # after it was dropped for being idle then lists them without a reload.
-        preset_voices()
-        default_voice()
-    except Exception:
-        pass  # /api/status reports _engine_error
+    """Load the model, trying again until it does: the first start downloads it,
+    and a network that was down then must not leave the app dead until a restart."""
+    while True:
+        try:
+            engine()
+            # Read the voice list now, while the model is loaded: a page opened
+            # after it was dropped for being idle then lists them without a reload.
+            preset_voices()
+            default_voice()
+            return
+        except EngineUnavailable as exc:  # /api/status reports it meanwhile
+            print(exc, file=sys.stderr, flush=True)
+            time.sleep(LOAD_RETRY)
 
 
 @app.get("/api/status")

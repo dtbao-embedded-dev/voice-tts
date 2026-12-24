@@ -13,6 +13,9 @@ the release before it builds.
 - About 40 readings waiting at once froze the server for good: the waiting ones held
   every worker thread, and the ones being read had none left to go on with. Readings
   now run on threads of their own; past 200 a new one is answered 503.
+- A model that failed to load - no network on the first start, say - stayed failed
+  until a restart, and readings answered a bare 500. The app now tries again by
+  itself, and the page and the API (503) say why meanwhile.
 
 ## [0.12.0] - 2026-12-09
 

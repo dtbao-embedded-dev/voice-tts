@@ -472,8 +472,8 @@ def local_engine(quiet: bool):
 
     try:
         app.engine()
-    except Exception as exc:
-        raise CliError(1, f"model failed to load: {type(exc).__name__}: {exc}") from None
+    except app.EngineUnavailable as exc:
+        raise CliError(1, str(exc)) from None
     return app
 
 
