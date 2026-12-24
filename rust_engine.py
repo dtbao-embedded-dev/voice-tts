@@ -3,7 +3,7 @@
 vieneu's own class still does everything around the model - voices, text, phonemes,
 chunks, pauses, cloning - so what is read is the same; only the numbers are worked out by
 ``vieneu_native`` (``native/``), from one quantised 188 MB file. ``docs/rust-engine.md``
-has what that changed: about half the time per second of audio, a third of the memory.
+has what that changed: half the time per second of audio, a third of the memory.
 """
 from __future__ import annotations
 
@@ -17,8 +17,8 @@ import numpy as np
 
 MODEL_REPO = "pnnbao-ump/VieNeu-TTS-v3-Turbo"
 MODEL_FILE = "gguf/vieneu-v3-turbo-q8_0.gguf"
-# Past six threads a reading gets slower: the steps are too small to share further, and
-# on a hybrid CPU the efficiency cores hold up the fast ones (docs/rust-engine.md).
+# More hardly helps - the steps are too small to share further - and would take the whole
+# machine for it: RTF 0.16 with four to six, 0.135 with fourteen (docs/rust-engine.md).
 MAX_THREADS = 6
 
 

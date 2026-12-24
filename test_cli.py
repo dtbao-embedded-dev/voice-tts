@@ -582,6 +582,33 @@ class GraphEngine(SlowEngine):
                 self.active -= 1
 
 
+def check_full_speed() -> None:
+    """Loading the engine opts the process out of Windows' background throttling."""
+    if os.name != "nt":
+        print("full speed: Windows only, skipped")
+        return
+    # In a process of its own: the setting cannot be told from one an earlier check made.
+    out = subprocess.run([sys.executable, "-c", """if 1:
+        import ctypes, app
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        def throttling():
+            state = (ctypes.c_ulong * 3)(1, 0, 0)
+            assert kernel32.GetProcessInformation(ctypes.c_void_p(kernel32.GetCurrentProcess()), 4,
+                                                  state, ctypes.sizeof(state))
+            return state[1] & 1, state[2] & 1
+        before = throttling()
+        app.ENGINE_KIND = "none such"
+        try:
+            app._load_engine()
+        except ValueError:
+            pass
+        print(before, throttling())
+        """], capture_output=True, text=True, cwd=ROOT, timeout=60)
+    assert out.stdout.strip() == "(0, 0) (1, 0)", (out.stdout, out.stderr)
+    print("full speed: loading the engine turns Windows' background throttling off")
+
+
 def check_engine_kind() -> None:
     """On the CPU the Rust engine reads, and the ONNX one where it cannot be had."""
     import rust_engine
@@ -2182,6 +2209,7 @@ def run_checks() -> int:
         check_numba_cache(Path(tmp))
         check_engine_device(base)
         check_engine_kind()
+        check_full_speed()
         check_cuda_alone(base)
         check_encode(base, Path(tmp))
         check_lexicon(base, Path(tmp))

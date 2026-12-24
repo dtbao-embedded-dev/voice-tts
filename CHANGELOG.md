@@ -16,7 +16,7 @@ the release before it builds.
   use another OpenAI address read with this server. The server's token is the API key.
 - The CPU build reads with an engine written in Rust: the model is ready in under a
   second instead of 4-7, a reading takes about half the time and memory falls from
-  1.5 GB to 0.6. Pronunciation, voices and clones are the same.
+  1.5 GB to 0.6 (an 82 s file in 14 s instead of 28 on an i5-14600K). Pronunciation, voices and clones are the same.
   `VOICE_TTS_ENGINE=onnx` goes back to the old one.
 - Eight more voices: Bảo Trang, Gia Huy, Hà My, Hữu Đức, Kim Oanh, Mai Chi, Quang Minh
   and Tiến Đạt, 33 in all. They come from the VieNeu-TTS-Rust project (Apache-2.0),
@@ -25,6 +25,8 @@ the release before it builds.
 
 ### Fixed
 
+- Windows 11 slowed the app down whenever its window was not in front, in the tray or as a
+  server: a reading took about 2.6 times as long. It now asks to run at full speed.
 - Saving a reading of about a minute or more as OGG closed the app, or the server, on
   the spot: the encoder ran out of stack. It is now given the audio in small pieces.
 - Cloning over the API with a wrong query could drop the connection instead of

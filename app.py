@@ -359,6 +359,29 @@ def keep_short_questions() -> None:
             setattr(module, name, _keep_question(step))
 
 
+def keep_full_speed() -> None:
+    """Stop Windows from slowing this process down while its window is not in front.
+
+    Windows 11 runs a process nobody looks at - this app in the tray, or as a server - at
+    low clocks and on the efficiency cores. A reading then took 2.6 times as long
+    (i5-14600K: RTF 0.35 instead of 0.13) and every engine suffered, CUDA too. It costs
+    nothing while nothing is being read. Does nothing on other systems.
+    """
+    if os.name != "nt":
+        return
+    import ctypes
+
+    PROCESS_POWER_THROTTLING = 4  # PROCESS_INFORMATION_CLASS
+    EXECUTION_SPEED = 1  # PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    # Version, the settings we decide, and those we want on: throttling decided, and off.
+    state = (ctypes.c_ulong * 3)(1, EXECUTION_SPEED, 0)
+    # A Windows without this setting refuses, and has no such throttling either.
+    kernel32.SetProcessInformation(ctypes.c_void_p(kernel32.GetCurrentProcess()),
+                                   PROCESS_POWER_THROTTLING, state, ctypes.sizeof(state))
+
+
 def _load_on_cpu():
     """The Rust engine as ``VOICE_TTS_ENGINE`` allows, or None: use the ONNX one."""
     if ENGINE_KIND == "onnx":
@@ -377,6 +400,7 @@ def _load_engine():
     global _device, _engine_kind
     from vieneu import Vieneu
 
+    keep_full_speed()
     keep_short_questions()
     if ENGINE_KIND not in ENGINE_KINDS:
         raise ValueError(f"VOICE_TTS_ENGINE={ENGINE_KIND!r}: use one of {', '.join(ENGINE_KINDS)}")
